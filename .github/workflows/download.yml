@@ -65,7 +65,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" stillhere-* --draft --generate-notes
+      # The release may already exist, if the tag was made on the Releases page.
+      - run: >-
+          gh release upload "$GITHUB_REF_NAME" stillhere-* --clobber ||
+          gh release create "$GITHUB_REF_NAME" stillhere-* --draft --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

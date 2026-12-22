@@ -274,12 +274,23 @@ def _holds(path, sha256):
         return False
 
 
+def _refuse_self(root, copy):
+    """A folder is not a backup of itself, nor is a folder inside it."""
+    top = root.resolve()
+    if any(os.path.samefile(p, top) for p in [copy, *copy.resolve().parents]):
+        raise RecordError(
+            "the backup you chose is the folder itself, or inside it. Choose the "
+            "copy you keep somewhere else"
+        )
+
+
 def verify(root, copy):
     """Compare a copy with the record of `root`, writing nothing.
 
     Returns (matching count, different, missing, not yet in the record).
     """
     root, copy = Path(root), Path(copy)
+    _refuse_self(root, copy)
     record = load(root)
     if not record:
         raise RecordError(f"{root} has no record yet; run 'stillhere check' on it first")
@@ -351,6 +362,7 @@ def repair(root, copy, include_changed=False):
     Returns (restored, not_restored).
     """
     root, copy = Path(root), Path(copy)
+    _refuse_self(root, copy)
     record = load(root)
     if not record:
         raise RecordError(f"{root} has no record yet; run 'stillhere check' on it first")

@@ -112,7 +112,11 @@ a folder name. Files that the operating system rewrites by itself, such as
 
 - Damage that happened before the first `check` is only found if the file's own
   format shows it.
-- It cannot repair anything without a good copy.
+- It cannot repair anything without a good copy, and it cannot tell whether your
+  backup is on a different disk. Keep it on one.
+- Files that a cloud service keeps "online only" are downloaded when checked.
+- It has not been tried on an Apple Photos library, where many files are rewritten
+  by the app itself. Expect noise there.
 - A program that edits a file and puts the old date back looks like damage.
 - A photo app that writes tags into your pictures will make them show as CHANGED.
 - PDF checks only notice a wrong start or a missing end. MP4, MOV, HEIC, WAV and

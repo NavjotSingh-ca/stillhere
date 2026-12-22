@@ -305,3 +305,10 @@ def test_ctrl_c_is_not_a_traceback(tmp_path, monkeypatch, capsys):
     (tmp_path / "a").write_text("a")
     assert main(["check", str(tmp_path)]) == 130
     assert "Stopped" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("inside", ["", "2019"])
+def test_a_folder_is_not_its_own_backup(folder, inside):
+    for action in (verify, repair):
+        with pytest.raises(RecordError, match="folder itself"):
+            action(folder, folder / inside)
