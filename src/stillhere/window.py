@@ -5,9 +5,11 @@ It runs the same commands as the terminal and shows the same words.
 
 import contextlib
 import io
+import json
 import queue
 import threading
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext
 
 from .cli import main
@@ -25,12 +27,15 @@ To bring files back, choose your backup and press "Repair".
 If you made these changes yourself, press "Those changes were on purpose"."""
 
 
-def run(arguments):
+WORKING = "Working. A large folder can take a while..."
+
+
+def run(arguments, progress=None):
     """Run one command and return everything it would have printed."""
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         try:
-            main(arguments, how_to_fix=HOW_TO_FIX)
+            main(arguments, how_to_fix=HOW_TO_FIX, progress=progress)
         except SystemExit:
             pass
         except Exception as error:  # show it: a window that just stops says nothing
@@ -39,10 +44,16 @@ def run(arguments):
     return out.getvalue().encode("utf-8", "backslashreplace").decode("utf-8").strip()
 
 
+def memory_file():
+    return Path.home() / ".stillhere-window.json"
+
+
 class Window:
-    def __init__(self, root):
+    def __init__(self, root, memory=None):
         self.root = root
+        self.memory = memory or memory_file()
         self.results = queue.Queue()
+        self.looked = 0
         root.title("stillhere")
         root.minsize(640, 420)
         root.columnconfigure(1, weight=1)
@@ -67,6 +78,24 @@ class Window:
         self.output = scrolledtext.ScrolledText(root, wrap="word", state="disabled")
         self.output.grid(row=3, column=0, columnspan=3, sticky="nsew", padx=8, pady=(4, 8))
         self.say(WELCOME)
+        self.recall()
+
+    def recall(self):
+        """Fill in the folders used last time."""
+        try:
+            saved = json.loads(self.memory.read_text(encoding="utf-8"))
+            self.folder.set(str(saved.get("folder", "")))
+            self.backup.set(str(saved.get("backup", "")))
+        except (OSError, ValueError, AttributeError):
+            pass  # nothing saved yet, or not readable: start empty
+
+    def remember(self, folder, backup):
+        try:
+            self.memory.write_text(
+                json.dumps({"folder": folder, "backup": backup}), encoding="utf-8"
+            )
+        except (OSError, ValueError):
+            pass  # only a convenience
 
     def _chooser(self, row, label):
         value = tk.StringVar()
@@ -112,17 +141,24 @@ class Window:
         if command in ("check", "verify"):
             extra = ["--all"]
         arguments = [command, *extra, "--", folder, *([backup] if needs_backup else [])]
+        self.remember(folder, backup)
         for button in self.buttons:
             button.configure(state="disabled")
-        self.say("Working. A large folder can take a while...")
+        self.looked = 0
+        self.say(WORKING)
         # Reading thousands of files takes time; keep the window alive meanwhile.
-        threading.Thread(target=lambda: self.results.put(run(arguments)), daemon=True).start()
+        threading.Thread(target=lambda: self.results.put(run(arguments, self.count)), daemon=True).start()
         self.root.after(100, self.wait)
+
+    def count(self, looked):
+        self.looked = looked  # called from the working thread; only stores a number
 
     def wait(self):
         try:
             text = self.results.get_nowait()
         except queue.Empty:
+            if self.looked:
+                self.say(f"{WORKING}\n\n{self.looked} files looked at so far.")
             self.root.after(100, self.wait)
             return
         self.say(text or "Done.")

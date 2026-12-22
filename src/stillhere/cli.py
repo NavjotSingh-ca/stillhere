@@ -36,9 +36,9 @@ def counter():
 
 def run_check(args):
     first = not Path(args.folder, RECORD).exists()
-    progress = counter()
+    progress = args.progress or counter()
     report = check(args.folder, write=not args.dry_run, progress=progress)
-    if progress:
+    if progress and not args.progress:
         print("\r\033[K", end="", file=sys.stderr)
     limit = sys.maxsize if args.all else 20
     show("DAMAGED", [f"{n}: {why}" for n, why in report.damaged.items()], limit)
@@ -107,7 +107,7 @@ def run_window(args):
     return 0
 
 
-def main(argv=None, how_to_fix=HOW_TO_FIX):
+def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None):
     parser = argparse.ArgumentParser(
         prog="stillhere",
         description="Find out your photos and documents are damaged while you still "
@@ -145,6 +145,7 @@ def main(argv=None, how_to_fix=HOW_TO_FIX):
 
     args = parser.parse_args(argv)
     args.how_to_fix = how_to_fix
+    args.progress = progress
     for name in ("folder", "copy"):
         value = getattr(args, name, None)
         if value is not None and not Path(value).is_dir():

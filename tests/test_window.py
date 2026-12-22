@@ -43,7 +43,7 @@ def test_check_verify_and_repair_with_buttons(tmp_path):
     except tk.TclError as error:
         pytest.skip(str(error))
     try:
-        window = Window(root)
+        window = Window(root, memory=tmp_path / "memory.json")
         window.verify()
         assert "Choose your files folder first" in window.output.get("1.0", "end")
         window.folder.set(str(folder))
@@ -56,5 +56,15 @@ def test_check_verify_and_repair_with_buttons(tmp_path):
         assert "Restored" in finish(root, window)
         window.verify()
         assert "1 files in the copy match" in finish(root, window)
+        again = Window(tk.Toplevel(root), memory=tmp_path / "memory.json")
+        assert (again.folder.get(), again.backup.get()) == (str(folder), str(backup))
     finally:
         root.destroy()
+
+
+def test_progress_reaches_the_window(tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "b.txt").write_text("b")
+    seen = []
+    run(["check", "--", str(tmp_path)], progress=seen.append)
+    assert seen == [1, 2]
