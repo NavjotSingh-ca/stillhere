@@ -89,6 +89,8 @@ a folder name. Files that the operating system rewrites by itself, such as
   the folder and keeps the previous one as `.stillhere.tsv.old`.
 - `repair` only uses a copy whose bytes match the record exactly. The damaged
   file is moved to `.stillhere-damaged/`, not deleted.
+  A test does random harm to a folder and its backup 1,000 times and checks that
+  nothing is lost and everything the backup still holds comes back.
 - The record ends with its own fingerprint, so a damaged record is noticed
   instead of being believed.
 - The record is plain text, so you can check it without this program.

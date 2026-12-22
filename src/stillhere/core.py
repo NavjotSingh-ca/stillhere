@@ -263,6 +263,45 @@ def verify(root, copy):
     return matching, different, missing, unrecorded
 
 
+def _move_aside(root, name):
+    """Move whatever is at `name` into the folder for damaged files, over nothing."""
+    number = 1
+    while True:
+        base = root / ASIDE if number == 1 else root / ASIDE / str(number)
+        aside = base / name
+        blocked = any(p.is_file() for p in aside.parents if p.is_relative_to(root))
+        if not blocked and not os.path.lexists(aside):
+            break
+        number += 1
+    aside.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(root / name, aside)
+
+
+def _put_back(root, name, source, want):
+    target = root / name
+    if not target.parent.resolve().is_relative_to(root.resolve()):
+        return False  # a link leads out of the folder
+    # A file may now sit where one of the folders used to be.
+    parts = Path(name).parts
+    for depth in range(1, len(parts)):
+        above = Path(*parts[:depth])
+        if (root / above).is_file():
+            _move_aside(root, above)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(target.name + PART)
+    try:
+        shutil.copyfile(source, temp)
+        if digest(temp) != want.sha256:
+            return False
+        if os.path.lexists(target):
+            _move_aside(root, name)
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+    os.utime(target, ns=(want.mtime_ns, want.mtime_ns))
+    return True
+
+
 def repair(root, copy, include_changed=False):
     """Restore damaged and missing files from `copy`, only when the copy's bytes
     match the record exactly. Damaged files are moved aside, never deleted.
@@ -298,30 +337,9 @@ def repair(root, copy, include_changed=False):
         if source is None:
             failed.append(name)
             continue
-        target = root / name
-        if not target.parent.resolve().is_relative_to(root.resolve()):
-            failed.append(name)
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temp = target.with_name(target.name + PART)
         try:
-            shutil.copyfile(source, temp)
-            good = digest(temp) == want.sha256
-        except OSError:  # disk full, or the copy stopped being readable
-            good = False
-        if not good:
-            temp.unlink(missing_ok=True)
-            failed.append(name)
-            continue
-        if target.exists():
-            aside = root / ASIDE / name
-            number = 1
-            while aside.exists():
-                number += 1
-                aside = root / ASIDE / f"{name}.{number}"
-            aside.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(target, aside)
-        os.replace(temp, target)
-        os.utime(target, ns=(want.mtime_ns, want.mtime_ns))
-        restored.append(name)
+            done = _put_back(root, name, source, want)
+        except OSError:  # one file that cannot be written must not stop the rest
+            done = False
+        (restored if done else failed).append(name)
     return restored, failed
