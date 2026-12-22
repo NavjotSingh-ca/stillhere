@@ -1,0 +1,135 @@
+"""A small window for people who would rather not type commands.
+
+It runs the same commands as the terminal and shows the same words.
+"""
+
+import contextlib
+import io
+import queue
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, scrolledtext
+
+from .cli import main
+
+WELCOME = """1. Choose the folder with your photos or documents.
+2. Press "Check". Do this before every backup.
+3. If something is damaged, choose your backup and press "Repair".
+
+Checking never changes your files. Nothing is sent over the internet.
+"""
+
+
+HOW_TO_FIX = """Do not copy this folder over your backup yet.
+To bring files back, choose your backup and press "Repair".
+If you made these changes yourself, press "Those changes were on purpose"."""
+
+
+def run(arguments):
+    """Run one command and return everything it would have printed."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        try:
+            main(arguments, how_to_fix=HOW_TO_FIX)
+        except SystemExit:
+            pass
+        except Exception as error:  # show it: a window that just stops says nothing
+            print(f"Something went wrong: {error}")
+    return out.getvalue().strip()
+
+
+class Window:
+    def __init__(self, root):
+        self.root = root
+        self.results = queue.Queue()
+        root.title("stillhere")
+        root.minsize(640, 420)
+        root.columnconfigure(1, weight=1)
+        root.rowconfigure(3, weight=1)
+
+        self.folder = self._chooser(0, "My files")
+        self.backup = self._chooser(1, "My backup")
+
+        bar = tk.Frame(root)
+        bar.grid(row=2, column=0, columnspan=3, sticky="w", padx=8, pady=4)
+        self.buttons = []
+        for label, action in [
+            ("Check", self.check),
+            ("Is my backup complete?", self.verify),
+            ("Repair", self.repair),
+            ("Those changes were on purpose", self.accept),
+        ]:
+            button = tk.Button(bar, text=label, command=action)
+            button.pack(side="left", padx=(0, 8))
+            self.buttons.append(button)
+
+        self.output = scrolledtext.ScrolledText(root, wrap="word", state="disabled")
+        self.output.grid(row=3, column=0, columnspan=3, sticky="nsew", padx=8, pady=(4, 8))
+        self.say(WELCOME)
+
+    def _chooser(self, row, label):
+        value = tk.StringVar()
+        tk.Label(self.root, text=label).grid(row=row, column=0, sticky="w", padx=8, pady=4)
+        tk.Entry(self.root, textvariable=value).grid(row=row, column=1, sticky="ew")
+
+        def choose():
+            chosen = filedialog.askdirectory(title=label, mustexist=True)
+            if chosen:
+                value.set(chosen)
+
+        tk.Button(self.root, text="Choose...", command=choose).grid(row=row, column=2, padx=8)
+        return value
+
+    def say(self, text):
+        self.output.configure(state="normal")
+        self.output.delete("1.0", "end")
+        self.output.insert("end", text)
+        self.output.configure(state="disabled")
+
+    def check(self):
+        self.start("check", needs_backup=False)
+
+    def verify(self):
+        self.start("verify", needs_backup=True)
+
+    def repair(self):
+        self.start("repair", needs_backup=True)
+
+    def accept(self):
+        if messagebox.askyesno(
+            "Are you sure?",
+            "Everything Check reported will be recorded as correct. Files that are "
+            "gone will be forgotten.\n\nDo this only if you made those changes.",
+        ):
+            self.start("accept", needs_backup=False, extra=["--all"])
+
+    def start(self, command, needs_backup, extra=()):
+        folder, backup = self.folder.get().strip(), self.backup.get().strip()
+        if not folder or (needs_backup and not backup):
+            self.say("Choose " + ("your files folder" if not folder else "your backup") + " first.")
+            return
+        if command in ("check", "verify"):
+            extra = ["--all"]
+        arguments = [command, *extra, "--", folder, *([backup] if needs_backup else [])]
+        for button in self.buttons:
+            button.configure(state="disabled")
+        self.say("Working. A large folder can take a while...")
+        # Reading thousands of files takes time; keep the window alive meanwhile.
+        threading.Thread(target=lambda: self.results.put(run(arguments)), daemon=True).start()
+        self.root.after(100, self.wait)
+
+    def wait(self):
+        try:
+            text = self.results.get_nowait()
+        except queue.Empty:
+            self.root.after(100, self.wait)
+            return
+        self.say(text or "Done.")
+        for button in self.buttons:
+            button.configure(state="normal")
+
+
+def open_window():
+    root = tk.Tk()
+    Window(root)
+    root.mainloop()

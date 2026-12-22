@@ -6,6 +6,11 @@ from . import __version__
 from .core import RECORD, RecordError, accept, check, load, repair, verify
 from .formats import can_decode_pictures
 
+HOW_TO_FIX = """Do not copy this folder over your backup yet. To bring files back:
+  stillhere repair FOLDER BACKUP
+If you changed or deleted a file on purpose:
+  stillhere accept FOLDER FILE     (or --all)"""
+
 
 def show(title, lines, limit=20):
     if not lines:
@@ -48,10 +53,7 @@ def run_check(args):
     if first and not args.dry_run:
         print("This was the first look. Run it again later to catch changes.")
     if report.bad:
-        print("Do not copy this folder over your backup yet. To bring files back:")
-        print("  stillhere repair FOLDER BACKUP")
-        print("If you changed or deleted a file on purpose:")
-        print("  stillhere accept FOLDER FILE     (or --all)")
+        print(args.how_to_fix)
         return 1
     print("Nothing damaged or missing was found.")
     return 0
@@ -94,7 +96,18 @@ def run_accept(args):
     return 2 if unknown else 0
 
 
-def main(argv=None):
+def run_window(args):
+    try:
+        from .window import open_window
+
+        open_window()
+    except Exception as error:  # no tkinter, or no screen
+        print(f"stillhere: cannot open a window here ({error})", file=sys.stderr)
+        return 2
+    return 0
+
+
+def main(argv=None, how_to_fix=HOW_TO_FIX):
     parser = argparse.ArgumentParser(
         prog="stillhere",
         description="Find out your photos and documents are damaged while you still "
@@ -127,7 +140,11 @@ def main(argv=None):
     a.add_argument("--all", action="store_true", help="everything 'check' complains about")
     a.set_defaults(run=run_accept)
 
+    w = sub.add_parser("window", help="open a window with buttons")
+    w.set_defaults(run=run_window)
+
     args = parser.parse_args(argv)
+    args.how_to_fix = how_to_fix
     for name in ("folder", "copy"):
         value = getattr(args, name, None)
         if value is not None and not Path(value).is_dir():

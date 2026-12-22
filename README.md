@@ -63,6 +63,10 @@ stillhere repair FOLDER BACKUP    # bring back damaged or missing files
 stillhere accept FOLDER FILE      # "I changed or deleted that on purpose"
 ```
 
+Prefer buttons to typing? `stillhere window` opens this:
+
+![The stillhere window after a check found a damaged photo](docs/window.png)
+
 Without `[photos]` it has no dependencies, and only skips opening pictures other
 than PNG. Nothing is sent anywhere.
 

@@ -12,5 +12,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv run --python ${{ matrix.python }} pytest -q
+      - if: runner.os != 'Linux'
+        run: uv run --python ${{ matrix.python }} pytest -q -rs
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a uv run --python ${{ matrix.python }} pytest -q -rs
       - run: uvx ruff check .
