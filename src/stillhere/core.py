@@ -7,6 +7,7 @@ one line per file, "sha256  size  mtime_ns  path", tab separated.
 import hashlib
 import os
 import shutil
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -279,8 +280,17 @@ def verify(root, copy):
     if not record:
         raise RecordError(f"{root} has no record yet; run 'stillhere check' on it first")
     matching, different, missing = 0, [], []
+    # An accented name can be stored two ways, and copying between systems (a Mac
+    # and a USB disk, say) can switch from one to the other.
+    spellings = None
     for name, entry in sorted(record.items()):
         path = copy / name
+        if not path.is_file() and not name.isascii():
+            if spellings is None:
+                spellings = {
+                    unicodedata.normalize("NFC", n): n for n in walk(copy, lambda error: None)
+                }
+            path = copy / spellings.get(unicodedata.normalize("NFC", name), name)
         if _holds(path, entry.sha256):
             matching += 1
         elif path.is_file():

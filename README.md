@@ -2,6 +2,8 @@
 
 **Find out your photos and documents are damaged while you still have a good copy.**
 
+For people who keep a folder of things they cannot replace, and a backup of it.
+
 Files can break without any warning: a failing disk, a bad cable, an interrupted
 copy. You find out years later, after the damaged file has replaced the good one
 in every backup.
@@ -50,6 +52,10 @@ same experiment all 1000 cut copies of every type above were noticed.
 On 2,170 real files of these types found on a Linux development machine, the
 checks flagged seven. All seven were broken on purpose (test samples), empty, or
 not the type their name says.
+
+On six sample files from cameras, phones and encoders (JPEG, HEIC, AVIF, WAV),
+none was flagged, all cut copies were noticed, and one flipped bit usually was
+not (0 to 31 times in 200).
 
 ## Use
 
@@ -106,11 +112,25 @@ a folder name. Files that the operating system rewrites by itself, such as
   AVI checks only notice a file that is cut short or starts wrongly.
 - Password-protected files inside a zip are not opened.
 
-## Related tools
+## Speed
 
-[hashdeep](https://github.com/jessek/hashdeep) records and audits fingerprints;
-[par2](https://github.com/Parchive/par2cmdline) can rebuild damaged files from
-recovery data. `stillhere` aims to be the plain-words version for a family folder
-and its backup.
+On the development machine (4 cores), checking 100,000 files of 2 KB took under
+6 seconds with the files already in memory. Every file is read in full each time,
+so for large libraries the speed of your disk decides.
+
+## Should you use this?
+
+Recording fingerprints to catch damage is an old and good idea, and other tools
+do it. If you are at home in a terminal, look at
+[chkbit](https://github.com/laktak/chkbit), a maintained tool for exactly that,
+or [hashdeep](https://github.com/jessek/hashdeep).
+[par2](https://github.com/Parchive/par2cmdline) can rebuild a damaged file
+without a second copy.
+
+`stillhere` is for when you want one small thing that says in plain words what is
+wrong, holds on to the good fingerprint until you say a change was meant, brings
+files back from your backup only when they match exactly, and has a window with
+buttons. It is new, and has not yet been used on many people's libraries. Keep
+your backups.
 
 MIT licence.

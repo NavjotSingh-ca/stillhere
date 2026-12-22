@@ -273,3 +273,13 @@ def test_accept_refuses_anything_outside_the_folder(folder, tmp_path):
     for typed in [str(tmp_path / "other.txt"), "../other.txt"]:
         assert accept(folder, [typed]) == [typed]
     assert (folder / RECORD).read_bytes() == before
+
+
+def test_verify_accepts_the_other_spelling_of_an_accent(tmp_path):
+    folder, backup = tmp_path / "folder", tmp_path / "backup"
+    folder.mkdir()
+    backup.mkdir()
+    (folder / "caf\u00e9.txt").write_text("x")
+    (backup / "cafe\u0301.txt").write_text("x")
+    check(folder)
+    assert verify(folder, backup) == (1, [], [], [])
