@@ -1,0 +1,101 @@
+import argparse
+import sys
+from pathlib import Path
+
+from . import __version__
+from .core import RECORD, RecordError, accept, check, repair
+from .formats import can_decode_pictures
+
+
+def show(title, lines, limit=20):
+    if not lines:
+        return
+    print(f"\n{title} ({len(lines)}):")
+    for line in lines[:limit]:
+        print(f"  {line}")
+    if len(lines) > limit:
+        print(f"  ... and {len(lines) - limit} more (use --all to see them)")
+
+
+def run_check(args):
+    first = not Path(args.folder, RECORD).exists()
+    report = check(args.folder, write=not args.dry_run)
+    limit = sys.maxsize if args.all else 20
+    show("DAMAGED", [f"{n}: {why}" for n, why in report.damaged.items()], limit)
+    show("MISSING", report.missing, limit)
+    show("COULD NOT READ", [f"{n}: {why}" for n, why in report.unreadable.items()], limit)
+    show("Changed on purpose (date or size changed too)", report.edited, limit)
+    show("Moved or renamed", [f"{a} -> {b}" for a, b in report.moved], limit)
+    print(f"\n{report.unchanged} unchanged, {len(report.new)} new.")
+    if not can_decode_pictures():
+        print("Note: pictures other than PNG were not opened. Install 'stillhere[photos]'.")
+    if first and not args.dry_run:
+        print("This was the first look. Run it again later to catch changes.")
+    if report.bad:
+        print("Do not copy this folder over your backup. Repair it first:")
+        print("  stillhere repair FOLDER BACKUP")
+        print("If you changed or deleted a file on purpose:")
+        print("  stillhere accept FOLDER FILE")
+        return 1
+    print("Nothing damaged or missing was found.")
+    return 0
+
+
+def run_repair(args):
+    restored, failed = repair(args.folder, args.copy)
+    show("Restored", restored, sys.maxsize)
+    show("No good copy found", failed, sys.maxsize)
+    if not restored and not failed:
+        print("Nothing needed repair.")
+    return 1 if failed else 0
+
+
+def run_accept(args):
+    unknown = accept(args.folder, args.files)
+    for name in unknown:
+        print(f"stillhere: {name} is not a file in this folder or its record", file=sys.stderr)
+    return 2 if unknown else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="stillhere",
+        description="Find out your photos and documents are damaged while you still "
+        "have a good copy.",
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    c = sub.add_parser("check", help="look at a folder and compare it with last time")
+    c.add_argument("folder")
+    c.add_argument("--dry-run", action="store_true", help="write nothing")
+    c.add_argument("--all", action="store_true", help="list every file")
+    c.set_defaults(run=run_check)
+
+    r = sub.add_parser("repair", help="restore damaged or missing files from a copy")
+    r.add_argument("folder")
+    r.add_argument("copy")
+    r.set_defaults(run=run_repair)
+
+    a = sub.add_parser("accept", help="say that a change or deletion was on purpose")
+    a.add_argument("folder")
+    a.add_argument("files", nargs="+", help="paths as 'check' prints them")
+    a.set_defaults(run=run_accept)
+
+    args = parser.parse_args(argv)
+    for name in ("folder", "copy"):
+        value = getattr(args, name, None)
+        if value is not None and not Path(value).is_dir():
+            parser.error(f"{value} is not a folder")
+    # File names need not be valid text; printing them must not crash.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
+    try:
+        return args.run(args)
+    except (RecordError, OSError) as error:
+        print(f"stillhere: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

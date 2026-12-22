@@ -1,0 +1,144 @@
+import os
+import shutil
+import sys
+import zipfile
+
+import pytest
+from PIL import Image
+
+from stillhere.cli import main
+from stillhere.core import ASIDE, RECORD, accept, check, load, repair
+from stillhere.formats import problem
+
+
+def flip(path, offset=None):
+    """Damage one bit the way a bad disk does: size and date stay the same."""
+    stat = os.stat(path)
+    data = bytearray(path.read_bytes())
+    data[len(data) // 2 if offset is None else offset] ^= 1
+    path.write_bytes(data)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
+@pytest.fixture
+def folder(tmp_path):
+    root = tmp_path / "photos"
+    (root / "2019").mkdir(parents=True)
+    Image.effect_noise((64, 64), 60).save(root / "2019" / "cat.png")
+    (root / "letter.txt").write_text("Dear all")
+    check(root)
+    return root
+
+
+def test_quiet_when_nothing_changed(folder):
+    report = check(folder)
+    assert not report.bad
+    assert report.unchanged == 2
+
+
+def test_catches_one_flipped_bit_and_keeps_reporting_it(folder):
+    good = load(folder)["letter.txt"]
+    flip(folder / "letter.txt")
+    for _ in range(2):
+        assert "letter.txt" in check(folder).damaged
+    assert load(folder)["letter.txt"] == good
+
+
+def test_an_ordinary_edit_is_not_damage(folder):
+    (folder / "letter.txt").write_text("Dear everyone")
+    report = check(folder)
+    assert report.edited == ["letter.txt"]
+    assert not report.bad
+
+
+def test_broken_new_file_is_reported_on_first_look(tmp_path):
+    (tmp_path / "half.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00")
+    report = check(tmp_path)
+    assert report.damaged == {"half.png": "ends too early"}
+    assert "half.png" not in load(tmp_path)
+
+
+def test_move_is_not_a_loss(folder):
+    (folder / "letter.txt").rename(folder / "2019" / "letter.txt")
+    report = check(folder)
+    assert report.moved == [("letter.txt", "2019/letter.txt")]
+    assert not report.bad
+
+
+def test_repair_from_copy_keeps_the_damaged_file(folder, tmp_path):
+    backup = tmp_path / "backup"
+    shutil.copytree(folder, backup)
+    original = (folder / "letter.txt").read_bytes()
+    flip(folder / "letter.txt")
+    broken = (folder / "letter.txt").read_bytes()
+    (folder / "2019" / "cat.png").unlink()
+    (backup / "2019" / "cat.png").rename(backup / "renamed.png")
+
+    restored, failed = repair(folder, backup)
+
+    assert sorted(restored) == ["2019/cat.png", "letter.txt"]
+    assert failed == []
+    assert (folder / "letter.txt").read_bytes() == original
+    assert (folder / ASIDE / "letter.txt").read_bytes() == broken
+    assert not check(folder).bad
+
+
+def test_repair_never_uses_a_bad_copy(folder, tmp_path):
+    backup = tmp_path / "backup"
+    shutil.copytree(folder, backup)
+    flip(folder / "letter.txt")
+    flip(backup / "letter.txt", offset=0)
+    broken = (folder / "letter.txt").read_bytes()
+    assert repair(folder, backup) == ([], ["letter.txt"])
+    assert (folder / "letter.txt").read_bytes() == broken
+
+
+def test_dry_run_writes_nothing(tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    check(tmp_path, write=False)
+    assert not (tmp_path / RECORD).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows forbids these names")
+def test_odd_names_survive_the_record(tmp_path):
+    name = "a\tb\nc\\d é.txt"
+    (tmp_path / name).write_text("x")
+    check(tmp_path)
+    assert list(load(tmp_path)) == [name]
+    assert check(tmp_path).unchanged == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need extra rights")
+def test_links_are_not_followed(tmp_path):
+    outside = tmp_path / "outside"
+    outside.write_text("secret")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "link").symlink_to(outside)
+    assert check(root).new == []
+
+
+@pytest.mark.parametrize("name", ["a.zip", "a.docx"])
+def test_zip_family_checksum(tmp_path, name):
+    path = tmp_path / name
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("inside.txt", "hello " * 100)
+    assert problem(path) is None
+    flip(path, offset=60)
+    assert problem(path)
+
+
+def test_exit_codes(folder, capsys):
+    assert main(["check", str(folder)]) == 0
+    flip(folder / "letter.txt")
+    assert main(["check", str(folder)]) == 1
+    assert "DAMAGED" in capsys.readouterr().out
+    (folder / RECORD).write_text("nonsense\n")
+    assert main(["check", str(folder)]) == 2
+
+
+def test_accept_a_deletion_and_a_change(folder):
+    (folder / "2019" / "cat.png").unlink()
+    flip(folder / "letter.txt")
+    assert accept(folder, ["2019/cat.png", "letter.txt", "nope"]) == ["nope"]
+    assert not check(folder).bad

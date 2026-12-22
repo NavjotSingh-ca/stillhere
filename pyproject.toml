@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "stillhere"
+version = "0.1.0"
+description = "Find out your photos and documents are damaged while you still have a good copy."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+photos = ["pillow>=10"]
+
+[project.scripts]
+stillhere = "stillhere.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6", "pillow>=10"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
