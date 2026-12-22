@@ -312,3 +312,9 @@ def test_a_folder_is_not_its_own_backup(folder, inside):
     for action in (verify, repair):
         with pytest.raises(RecordError, match="folder itself"):
             action(folder, folder / inside)
+
+
+@pytest.mark.parametrize("name, start", [("old.bmp", b"BA(\0"), ("big.tif", b"MM\0+\0\x08")])
+def test_formats_the_decoder_does_not_know_are_not_called_damaged(tmp_path, name, start):
+    (tmp_path / name).write_bytes(start + bytes(100))
+    assert problem(tmp_path / name) is None

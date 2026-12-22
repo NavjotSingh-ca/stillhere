@@ -49,13 +49,13 @@ versions will give different numbers).
 Files that were cut off, as an interrupted copy leaves them, are easier: in the
 same experiment all 1000 cut copies of every type above were noticed.
 
-On 2,170 real files of these types found on a Linux development machine, the
-checks flagged seven. All seven were broken on purpose (test samples), empty, or
-not the type their name says.
-
-On six sample files from cameras, phones and encoders (JPEG, HEIC, AVIF, WAV),
-none was flagged, all cut copies were noticed, and one flipped bit usually was
-not (0 to 31 times in 200).
+On files from real cameras and phones (two public collections, deliberately
+broken test images left out), 596 pictures and videos were checked. Three were
+flagged: a cut-off JPEG, a file that had crashed another program, and one unusual
+JPEG that the picture library cannot open. Of copies cut at a random point, 551
+of 593 were noticed. Most of the misses were TIFFs, and JPEGs where the cut only
+took extra data the camera had added after the picture; the fingerprint record
+catches those. Reproduce with `experiments/real_files.py`.
 
 ## Get it
 
@@ -125,9 +125,11 @@ a folder name. Files that the operating system rewrites by itself, such as
 
 ## Speed
 
-On the development machine (4 cores), checking 100,000 files of 2 KB took under
-6 seconds with the files already in memory. Every file is read in full each time,
-so for large libraries the speed of your disk decides.
+On the development machine (4 cores), with the files already in memory, a 2.9 GB
+collection of 10,911 pictures and other files took 75 seconds the first time,
+when every new file is also opened, and 4 seconds the next time. 100,000 small
+unchanged files took under 6 seconds. Every file is read in full each time, so
+for large libraries the speed of your disk decides.
 
 ## Should you use this?
 

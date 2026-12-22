@@ -5,7 +5,9 @@ None does not mean "undamaged": most formats cannot prove that. See
 experiments/measure.py for how much each one misses.
 """
 
+import contextlib
 import gzip
+import os
 import struct
 import warnings
 import zipfile
@@ -124,13 +126,34 @@ def _riff(path):
     return None
 
 
+# Real kinds of BMP and TIFF that the picture decoder does not know.
+UNSUPPORTED = (b"BA", b"MM\x00+")
+
+
+@contextlib.contextmanager
+def _quiet():
+    """Keep the decoder's own complaints off the screen. Ours say what matters."""
+    try:
+        keep = os.dup(2)
+    except OSError:  # no console to protect
+        yield
+        return
+    try:
+        with open(os.devnull, "w") as nowhere:
+            os.dup2(nowhere.fileno(), 2)
+        yield
+    finally:
+        os.dup2(keep, 2)
+        os.close(keep)
+
+
 def _picture(path):
     try:
         from PIL import Image, UnidentifiedImageError
     except ImportError:
         return None
     try:
-        with warnings.catch_warnings():
+        with _quiet(), warnings.catch_warnings():
             warnings.simplefilter("ignore")  # odd metadata is not damage
             with Image.open(path) as im:
                 for frame in range(getattr(im, "n_frames", 1)):
@@ -139,6 +162,9 @@ def _picture(path):
     except Image.DecompressionBombError:
         return None  # very large, not broken
     except UnidentifiedImageError:
+        with open(path, "rb") as f:
+            if f.read(4).startswith(UNSUPPORTED):
+                return None
         return "cannot be opened as a picture"
     return None
 
@@ -175,5 +201,5 @@ def problem(path):
         if path.stat().st_size == 0:
             return "is empty"
         return check(path)
-    except Exception as error:  # a damaged file can make a parser fail in any way
-        return f"cannot be read ({type(error).__name__})"
+    except Exception:  # a damaged file can make a parser fail in any way
+        return "cannot be read all the way through"
