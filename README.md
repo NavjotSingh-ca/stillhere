@@ -44,6 +44,13 @@ any bit does. Reproduce the table with `uv run python experiments/measure.py`
 (one synthetic sample per type, fixed seed; real files and other decoder
 versions will give different numbers).
 
+Files that were cut off, as an interrupted copy leaves them, are easier: in the
+same experiment all 1000 cut copies of every type above were noticed.
+
+On 2,170 real files of these types found on a Linux development machine, the
+checks flagged seven. All seven were broken on purpose (test samples), empty, or
+not the type their name says.
+
 ## Use
 
 Needs Python 3.10 or newer. From a copy of this repository:
@@ -51,6 +58,7 @@ Needs Python 3.10 or newer. From a copy of this repository:
 ```sh
 pip install '.[photos]'
 stillhere check FOLDER            # run it before every backup
+stillhere verify FOLDER BACKUP    # is the backup complete and exact?
 stillhere repair FOLDER BACKUP    # bring back damaged or missing files
 stillhere accept FOLDER FILE      # "I changed or deleted that on purpose"
 ```
@@ -58,12 +66,25 @@ stillhere accept FOLDER FILE      # "I changed or deleted that on purpose"
 Without `[photos]` it has no dependencies, and only skips opening pictures other
 than PNG. Nothing is sent anywhere.
 
+## What it reports
+
+| It says | Meaning |
+| --- | --- |
+| DAMAGED | Bytes changed but size and date did not, the file became empty, or it fails its own format's check |
+| CHANGED | A photo, video or sound file is different. These are rarely edited in place, so look at it |
+| MISSING | A recorded file is gone (moved and renamed files are recognised) |
+| Changed on purpose | Another kind of file was edited normally. It is recorded as it is now |
+
+`repair` leaves CHANGED files alone unless you add `--changed`.
+
 ## What it promises
 
 - `check` never changes your files. It writes one record, `.stillhere.tsv`, in
   the folder and keeps the previous one as `.stillhere.tsv.old`.
 - `repair` only uses a copy whose bytes match the record exactly. The damaged
   file is moved to `.stillhere-damaged/`, not deleted.
+- The record ends with its own fingerprint, so a damaged record is noticed
+  instead of being believed.
 - The record is plain text, so you can check it without this program.
 
 ## What it cannot do
@@ -72,7 +93,9 @@ than PNG. Nothing is sent anywhere.
   format shows it.
 - It cannot repair anything without a good copy.
 - A program that edits a file and puts the old date back looks like damage.
-- PDF checks only notice a wrong start or a missing end.
+- A photo app that writes tags into your pictures will make them show as CHANGED.
+- PDF checks only notice a wrong start or a missing end. MP4, MOV, HEIC, WAV and
+  AVI checks only notice a file that is cut short or starts wrongly.
 - Password-protected files inside a zip are not opened.
 
 ## Related tools

@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .core import RECORD, RecordError, accept, check, repair
+from .core import RECORD, RecordError, accept, check, load, repair, verify
 from .formats import can_decode_pictures
 
 
@@ -17,11 +17,27 @@ def show(title, lines, limit=20):
         print(f"  ... and {len(lines) - limit} more (use --all to see them)")
 
 
+def counter():
+    """Show that a long look is still going, but only to a person at a terminal."""
+    if not sys.stderr.isatty():
+        return None
+
+    def progress(count):
+        if count % 25 == 0:
+            print(f"\r{count} files looked at...", end="", file=sys.stderr, flush=True)
+
+    return progress
+
+
 def run_check(args):
     first = not Path(args.folder, RECORD).exists()
-    report = check(args.folder, write=not args.dry_run)
+    progress = counter()
+    report = check(args.folder, write=not args.dry_run, progress=progress)
+    if progress:
+        print("\r\033[K", end="", file=sys.stderr)
     limit = sys.maxsize if args.all else 20
     show("DAMAGED", [f"{n}: {why}" for n, why in report.damaged.items()], limit)
+    show("CHANGED photos, video or sound (open them: did you mean to?)", report.changed, limit)
     show("MISSING", report.missing, limit)
     show("COULD NOT READ", [f"{n}: {why}" for n, why in report.unreadable.items()], limit)
     show("Changed on purpose (date or size changed too)", report.edited, limit)
@@ -32,17 +48,17 @@ def run_check(args):
     if first and not args.dry_run:
         print("This was the first look. Run it again later to catch changes.")
     if report.bad:
-        print("Do not copy this folder over your backup. Repair it first:")
+        print("Do not copy this folder over your backup yet. To bring files back:")
         print("  stillhere repair FOLDER BACKUP")
         print("If you changed or deleted a file on purpose:")
-        print("  stillhere accept FOLDER FILE")
+        print("  stillhere accept FOLDER FILE     (or --all)")
         return 1
     print("Nothing damaged or missing was found.")
     return 0
 
 
 def run_repair(args):
-    restored, failed = repair(args.folder, args.copy)
+    restored, failed = repair(args.folder, args.copy, include_changed=args.changed)
     show("Restored", restored, sys.maxsize)
     show("No good copy found", failed, sys.maxsize)
     if not restored and not failed:
@@ -50,8 +66,29 @@ def run_repair(args):
     return 1 if failed else 0
 
 
+def run_verify(args):
+    matching, different, missing, unrecorded = verify(args.folder, args.copy)
+    limit = sys.maxsize if args.all else 20
+    show("DIFFERENT in the copy", different, limit)
+    show("MISSING from the copy", missing, limit)
+    show("Not checked: new since the last 'check'", unrecorded, limit)
+    print(f"\n{matching} files in the copy match exactly.")
+    return 1 if different or missing or unrecorded else 0
+
+
 def run_accept(args):
-    unknown = accept(args.folder, args.files)
+    if args.all:
+        report = check(args.folder, write=False)
+        files = [*report.damaged, *report.changed, *report.missing]
+    else:
+        files = args.files
+    if not files and not args.all:
+        print("stillhere: name the files, or use --all", file=sys.stderr)
+        return 2
+    if not load(args.folder):
+        print("stillhere: run 'check' on this folder first", file=sys.stderr)
+        return 2
+    unknown = accept(args.folder, files)
     for name in unknown:
         print(f"stillhere: {name} is not a file in this folder or its record", file=sys.stderr)
     return 2 if unknown else 0
@@ -75,11 +112,19 @@ def main(argv=None):
     r = sub.add_parser("repair", help="restore damaged or missing files from a copy")
     r.add_argument("folder")
     r.add_argument("copy")
+    r.add_argument("--changed", action="store_true", help="also restore changed photos and video")
     r.set_defaults(run=run_repair)
+
+    v = sub.add_parser("verify", help="is a copy complete and exact? writes nothing")
+    v.add_argument("folder")
+    v.add_argument("copy")
+    v.add_argument("--all", action="store_true", help="list every file")
+    v.set_defaults(run=run_verify)
 
     a = sub.add_parser("accept", help="say that a change or deletion was on purpose")
     a.add_argument("folder")
-    a.add_argument("files", nargs="+", help="paths as 'check' prints them")
+    a.add_argument("files", nargs="*", help="paths as 'check' prints them")
+    a.add_argument("--all", action="store_true", help="everything 'check' complains about")
     a.set_defaults(run=run_accept)
 
     args = parser.parse_args(argv)

@@ -51,6 +51,15 @@ def main():
                 path.write_bytes(damaged)
                 caught += problem(path) is not None
             print(f"| {ext} | {caught} |")
+        print(f"\n| File type | Cut-off file noticed, out of {TRIALS} |")
+        print("| --- | --- |")
+        for ext, data in samples():
+            path = Path(folder, "sample." + ext)
+            caught = 0
+            for _ in range(TRIALS):
+                path.write_bytes(data[: rng.randrange(1, len(data))])
+                caught += problem(path) is not None
+            print(f"| {ext} | {caught} |")
 
 
 if __name__ == "__main__":

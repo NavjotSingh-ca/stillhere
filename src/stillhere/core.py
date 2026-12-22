@@ -10,11 +10,18 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .formats import problem
+from .formats import KEEPSAKES, problem
 
 RECORD = ".stillhere.tsv"
 ASIDE = ".stillhere-damaged"
 HEADER = "# stillhere 1: sha256, size in bytes, modified (ns since 1970), path\n"
+
+
+END = "# end "
+
+
+def _seal(body):
+    return hashlib.sha256(body.encode("utf-8", "surrogateescape")).hexdigest()
 
 
 class RecordError(Exception):
@@ -35,12 +42,13 @@ class Report:
     unreadable: dict = field(default_factory=dict)  # path -> reason
     new: list = field(default_factory=list)
     edited: list = field(default_factory=list)
+    changed: list = field(default_factory=list)  # photos, video, sound
     moved: list = field(default_factory=list)  # (old, new)
     unchanged: int = 0
 
     @property
     def bad(self):
-        return bool(self.damaged or self.missing or self.unreadable)
+        return bool(self.damaged or self.changed or self.missing or self.unreadable)
 
 
 def digest(path):
@@ -84,12 +92,21 @@ def load(root):
         return {}
     record = {}
     text = path.read_text(encoding="utf-8", errors="surrogateescape")
-    for number, line in enumerate(text.split("\n"), 1):
+    body, mark, seal = text.rpartition(END)
+    if not mark or seal.strip() != _seal(body):
+        raise RecordError(
+            f"the record {path} is damaged or was edited by hand. The one before it "
+            f"is {RECORD}.old: rename that to {RECORD} to use it"
+        )
+    for number, line in enumerate(body.split("\n"), 1):
         if not line or line.startswith("#"):
             continue
         try:
             sha, size, mtime, name = line.split("\t", 3)
-            record[_unescape(name)] = Entry(sha, int(size), int(mtime))
+            name = _unescape(name)
+            if name.startswith("/") or ".." in name.split("/"):
+                raise ValueError  # a record must not point outside its folder
+            record[name] = Entry(sha, int(size), int(mtime))
         except ValueError:
             raise RecordError(f"line {number} of {path} is damaged") from None
     return record
@@ -100,9 +117,11 @@ def save(root, record):
     path = Path(root, RECORD)
     temp = Path(root, RECORD + ".new")
     with open(temp, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
-        f.write(HEADER)
-        for name, e in sorted(record.items()):
-            f.write(f"{e.sha256}\t{e.size}\t{e.mtime_ns}\t{_escape(name)}\n")
+        body = HEADER + "".join(
+            f"{e.sha256}\t{e.size}\t{e.mtime_ns}\t{_escape(name)}\n"
+            for name, e in sorted(record.items())
+        )
+        f.write(f"{body}{END}{_seal(body)}\n")
         f.flush()
         os.fsync(f.fileno())
     if path.exists():
@@ -110,13 +129,15 @@ def save(root, record):
     os.replace(temp, path)
 
 
-def check(root, write=True):
+def check(root, write=True, progress=None):
     """Compare `root` with its record.
 
-    A file is damaged when its bytes changed but its size and date did not, or
-    when it changed (or is new) and fails its own format's check. For a damaged
-    or missing file the record keeps the good fingerprint, so that it can be
-    repaired later and is reported again until it is.
+    A file is damaged when its bytes changed but its size and date did not, when
+    it became empty, or when it changed (or is new) and fails its own format's
+    check. A photo, video or sound file that changed in any other way is reported
+    as changed. In all these cases, and when a file is missing, the record keeps
+    the good fingerprint, so the file can be repaired and is reported again until
+    it is repaired or accepted.
     """
     root = Path(root)
     old = load(root)
@@ -128,6 +149,8 @@ def check(root, write=True):
 
     for name in walk(root, walk_error):
         seen.add(name)
+        if progress:
+            progress(len(seen))
         before = old.get(name)
         path = root / name
         try:
@@ -141,8 +164,12 @@ def check(root, write=True):
             record[name] = now
         elif before and (before.size, before.mtime_ns) == (now.size, now.mtime_ns):
             report.damaged[name] = "its contents changed, but its size and date did not"
+        elif before and before.size and not now.size:
+            report.damaged[name] = "is now empty"
         elif reason := problem(path):
             report.damaged[name] = reason
+        elif before and path.suffix.lower() in KEEPSAKES:
+            report.changed.append(name)
         else:
             (report.edited if before else report.new).append(name)
             record[name] = now
@@ -196,7 +223,29 @@ def _holds(path, sha256):
         return False
 
 
-def repair(root, copy):
+def verify(root, copy):
+    """Compare a copy with the record of `root`, writing nothing.
+
+    Returns (matching count, different, missing, not yet in the record).
+    """
+    root, copy = Path(root), Path(copy)
+    record = load(root)
+    if not record:
+        raise RecordError(f"{root} has no record yet; run 'stillhere check' on it first")
+    matching, different, missing = 0, [], []
+    for name, entry in sorted(record.items()):
+        path = copy / name
+        if _holds(path, entry.sha256):
+            matching += 1
+        elif path.is_file():
+            different.append(name)
+        else:
+            missing.append(name)
+    unrecorded = [n for n in walk(root, lambda error: None) if n not in record]
+    return matching, different, missing, unrecorded
+
+
+def repair(root, copy, include_changed=False):
     """Restore damaged and missing files from `copy`, only when the copy's bytes
     match the record exactly. Damaged files are moved aside, never deleted.
 
@@ -210,7 +259,10 @@ def repair(root, copy):
     by_hash = None
     restored, failed = [], []
 
-    for name in [*report.damaged, *report.missing]:
+    wanted = [*report.damaged, *report.missing]
+    if include_changed:
+        wanted += report.changed
+    for name in wanted:
         want = record.get(name)
         if want is None:
             failed.append(name)

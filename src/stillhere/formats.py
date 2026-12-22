@@ -13,7 +13,15 @@ from pathlib import Path
 
 ZIP_TYPES = {".zip", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub"}
 PIL_TYPES = {".jpg", ".jpeg", ".gif", ".tif", ".tiff", ".webp", ".bmp"}
+BOX_TYPES = {".mp4", ".mov", ".m4v", ".m4a", ".3gp", ".heic", ".heif", ".avif", ".cr3"}
+RIFF_TYPES = {".wav", ".avi"}
 CHUNK = 1 << 20
+
+# Photos, video and sound: files that people keep and seldom change in place.
+KEEPSAKES = (PIL_TYPES | BOX_TYPES | RIFF_TYPES) | {
+    ".png", ".mts", ".mp3", ".flac", ".aac", ".ogg", ".mkv",
+    ".dng", ".cr2", ".nef", ".arw", ".orf", ".rw2", ".raf",
+}
 
 
 def _png(path):
@@ -71,6 +79,47 @@ def _pdf(path):
     return None
 
 
+def _boxes(path):
+    """MP4, MOV and HEIC files are a chain of parts that each state their length."""
+    size = path.stat().st_size
+    at = 0
+    with open(path, "rb") as f:
+        while size - at >= 8:
+            f.seek(at)
+            length, kind = struct.unpack(">I4s", f.read(8))
+            if at == 0 and kind not in {b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"}:
+                return "does not start like a video or photo of this type"
+            if length == 0:  # "runs to the end of the file"
+                return None
+            smallest = 8
+            if length == 1:
+                extended = f.read(8)
+                if len(extended) < 8:
+                    return "ends too early"
+                length, smallest = struct.unpack(">Q", extended)[0], 16
+            if length < smallest:
+                # Padding after the last part is common and harmless.
+                if at and not kind.strip(b"\0"):
+                    return None
+                return "has a part with an impossible size"
+            if at + length > size:
+                return "ends too early"
+            at += length
+    return None if at else "ends too early"
+
+
+def _riff(path):
+    with open(path, "rb") as f:
+        head = f.read(8)
+    if len(head) < 8 or head[:4] not in (b"RIFF", b"RF64"):
+        return "does not start like a file of this type"
+    stated = struct.unpack("<I", head[4:])[0]
+    # Files over 4 GB cannot state their length here, so only smaller ones are checked.
+    if head[:4] == b"RIFF" and path.stat().st_size < 2**32 and stated + 8 > path.stat().st_size:
+        return "ends too early"
+    return None
+
+
 def _picture(path):
     try:
         from PIL import Image, UnidentifiedImageError
@@ -110,6 +159,10 @@ def problem(path):
         check = _pdf
     elif ext in PIL_TYPES:
         check = _picture
+    elif ext in BOX_TYPES:
+        check = _boxes
+    elif ext in RIFF_TYPES:
+        check = _riff
     else:
         return None
     try:

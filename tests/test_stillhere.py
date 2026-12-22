@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from stillhere.cli import main
-from stillhere.core import ASIDE, RECORD, accept, check, load, repair
+from stillhere.core import ASIDE, RECORD, RecordError, accept, check, load, repair, verify
 from stillhere.formats import problem
 
 
@@ -142,3 +142,69 @@ def test_accept_a_deletion_and_a_change(folder):
     flip(folder / "letter.txt")
     assert accept(folder, ["2019/cat.png", "letter.txt", "nope"]) == ["nope"]
     assert not check(folder).bad
+
+
+def test_changed_photo_keeps_the_good_fingerprint(folder, tmp_path):
+    backup = tmp_path / "backup"
+    shutil.copytree(folder, backup)
+    photo = folder / "2019" / "cat.png"
+    good = load(folder)["2019/cat.png"]
+    Image.new("RGB", (8, 8)).save(photo)  # a valid picture, but not the same one
+    for _ in range(2):
+        assert check(folder).changed == ["2019/cat.png"]
+    assert load(folder)["2019/cat.png"] == good
+    assert repair(folder, backup) == ([], [])  # an edit is not undone unasked
+    assert repair(folder, backup, include_changed=True) == (["2019/cat.png"], [])
+
+
+def test_emptied_file_is_damaged(folder):
+    (folder / "letter.txt").write_text("")
+    assert check(folder).damaged == {"letter.txt": "is now empty"}
+
+
+def test_a_damaged_record_is_noticed(folder):
+    flip(folder / RECORD, offset=(folder / RECORD).stat().st_size // 2)
+    with pytest.raises(RecordError):
+        check(folder)
+
+
+def test_a_cut_off_record_is_noticed(folder):
+    lines = (folder / RECORD).read_bytes().splitlines(keepends=True)
+    (folder / RECORD).write_bytes(b"".join(lines[:2]))
+    with pytest.raises(RecordError):
+        load(folder)
+
+
+def test_verify_writes_nothing(folder, tmp_path):
+    backup = tmp_path / "backup"
+    shutil.copytree(folder, backup)
+    assert verify(folder, backup) == (2, [], [], [])
+    flip(backup / "letter.txt")
+    (backup / "2019" / "cat.png").unlink()
+    (folder / "new.txt").write_text("n")
+    before = (folder / RECORD).read_bytes()
+    assert verify(folder, backup) == (0, ["letter.txt"], ["2019/cat.png"], ["new.txt"])
+    assert (folder / RECORD).read_bytes() == before
+
+
+def test_accept_all(folder):
+    flip(folder / "letter.txt")
+    assert main(["accept", str(folder), "--all"]) == 0
+    assert main(["check", str(folder)]) == 0
+
+
+def box(kind, body):
+    return (len(body) + 8).to_bytes(4, "big") + kind + body
+
+
+def test_video_and_sound_cut_short(tmp_path):
+    video = box(b"ftyp", b"isom") + box(b"mdat", bytes(100)) + box(b"moov", bytes(20))
+    wav = b"RIFF" + (104).to_bytes(4, "little") + b"WAVE" + bytes(100)
+    for name, data in [("a.mp4", video), ("a.heic", video), ("a.wav", wav)]:
+        path = tmp_path / name
+        path.write_bytes(data)
+        assert problem(path) is None, name
+        path.write_bytes(data[:-10])
+        assert problem(path) == "ends too early", name
+    (tmp_path / "padded.mp4").write_bytes(video + bytes(12))
+    assert problem(tmp_path / "padded.mp4") is None
