@@ -1,0 +1,71 @@
+# Builds a program that runs without installing Python, and tries it.
+# The result is attached to the workflow run. Pushing a tag such as v0.1.0 also
+# puts it on a draft release, which stays private until someone publishes it.
+name: download
+on:
+  push:
+    branches: [main, "claude/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, name: linux}
+          - {os: macos-latest, name: macos}
+          - {os: windows-latest, name: windows}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # The python.org build: PyInstaller packs its window toolkit reliably.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install "pyinstaller==6.*" ".[photos]"
+      - name: Build
+        run: >-
+          python -m PyInstaller --onefile --windowed --name stillhere
+          --collect-submodules PIL packaging/app.py
+      - name: Try it (Linux, on a virtual screen)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python packaging/smoke.py dist/stillhere
+      - name: Try it (macOS)
+        if: runner.os == 'macOS'
+        run: python packaging/smoke.py dist/stillhere.app/Contents/MacOS/stillhere
+      - name: Try it (Windows)
+        if: runner.os == 'Windows'
+        run: python packaging/smoke.py dist/stillhere.exe
+      - name: Pack
+        shell: bash
+        run: |
+          cp LICENSE packaging/HOW-TO-OPEN.txt dist/
+          cd dist
+          case "${{ matrix.name }}" in
+            windows) 7z a ../stillhere-windows.zip stillhere.exe LICENSE HOW-TO-OPEN.txt ;;
+            macos) zip -qry ../stillhere-macos.zip stillhere.app LICENSE HOW-TO-OPEN.txt ;;
+            linux) tar -czf ../stillhere-linux.tar.gz stillhere LICENSE HOW-TO-OPEN.txt ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stillhere-${{ matrix.name }}
+          path: stillhere-${{ matrix.name }}.*
+          if-no-files-found: error
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" stillhere-* --draft --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

@@ -1,0 +1,11 @@
+stillhere: find out your files are damaged while you still have a good copy.
+
+Open the program. Choose your folder. Press "Check".
+
+This program is not signed with a paid certificate, so your computer may warn
+you the first time:
+
+  Windows: "Windows protected your PC" -> More info -> Run anyway.
+  macOS:   open it once, then System Settings -> Privacy & Security -> Open Anyway.
+
+Only do that if you got this file from the project's own page.

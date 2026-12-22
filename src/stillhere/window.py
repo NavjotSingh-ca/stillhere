@@ -147,7 +147,11 @@ class Window:
         self.looked = 0
         self.say(WORKING)
         # Reading thousands of files takes time; keep the window alive meanwhile.
-        threading.Thread(target=lambda: self.results.put(run(arguments, self.count)), daemon=True).start()
+
+        def work():
+            self.results.put(run(arguments, self.count))
+
+        threading.Thread(target=work, daemon=True).start()
         self.root.after(100, self.wait)
 
     def count(self, looked):
