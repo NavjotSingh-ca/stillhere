@@ -14,6 +14,13 @@ from .formats import KEEPSAKES, problem
 
 RECORD = ".stillhere.tsv"
 ASIDE = ".stillhere-damaged"
+# Files that operating systems rewrite on their own. Nobody keeps them on purpose.
+SKIP_FILES = {".ds_store", "thumbs.db", "desktop.ini", ".localized"}
+SKIP_FOLDERS = {
+    ASIDE, "$RECYCLE.BIN", "System Volume Information", ".Trashes", ".Spotlight-V100",
+    ".fseventsd", ".TemporaryItems", "lost+found",
+}
+PART = ".stillhere-part"
 HEADER = "# stillhere 1: sha256, size in bytes, modified (ns since 1970), path\n"
 
 
@@ -62,9 +69,9 @@ def digest(path):
 def walk(root, on_error):
     """Yield the relative path of every ordinary file. Links are not followed."""
     for folder, dirs, files in os.walk(root, onerror=on_error):
-        dirs[:] = sorted(d for d in dirs if d != ASIDE)
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_FOLDERS)
         for name in sorted(files):
-            if name.startswith(RECORD):
+            if name.startswith(RECORD) or name.endswith(PART) or name.lower() in SKIP_FILES:
                 continue
             path = Path(folder, name)
             if path.is_symlink() or not path.is_file():
@@ -203,8 +210,19 @@ def accept(root, names):
     """
     root = Path(root)
     record, unknown = load(root), []
-    for name in names:
-        name = Path(name).as_posix()
+    expanded = []
+    for given in names:
+        given = Path(given).as_posix()
+        if (root / given).is_dir() or not (root / given).exists():
+            # A folder stands for everything in it, recorded or present now.
+            inside = {n for n in record if n.startswith(given + "/")}
+            if (root / given).is_dir():
+                inside |= {f"{given}/{n}" for n in walk(root / given, lambda error: None)}
+            if inside:
+                expanded += sorted(inside)
+                continue
+        expanded.append(given)
+    for name in expanded:
         path = root / name
         inside = path.resolve().is_relative_to(root.resolve())
         if inside and path.is_file() and not path.is_symlink():
@@ -259,7 +277,8 @@ def repair(root, copy, include_changed=False):
     by_hash = None
     restored, failed = [], []
 
-    wanted = [*report.damaged, *report.missing]
+    # A file the disk can no longer read is the most important one to bring back.
+    wanted = [*report.damaged, *report.missing, *(n for n in report.unreadable if n in record)]
     if include_changed:
         wanted += report.changed
     for name in wanted:
@@ -284,10 +303,14 @@ def repair(root, copy, include_changed=False):
             failed.append(name)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        temp = target.with_name(target.name + ".stillhere-part")
-        shutil.copyfile(source, temp)
-        if digest(temp) != want.sha256:
-            temp.unlink()
+        temp = target.with_name(target.name + PART)
+        try:
+            shutil.copyfile(source, temp)
+            good = digest(temp) == want.sha256
+        except OSError:  # disk full, or the copy stopped being readable
+            good = False
+        if not good:
+            temp.unlink(missing_ok=True)
             failed.append(name)
             continue
         if target.exists():

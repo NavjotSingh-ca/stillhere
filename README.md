@@ -75,7 +75,9 @@ than PNG. Nothing is sent anywhere.
 | MISSING | A recorded file is gone (moved and renamed files are recognised) |
 | Changed on purpose | Another kind of file was edited normally. It is recorded as it is now |
 
-`repair` leaves CHANGED files alone unless you add `--changed`.
+`repair` leaves CHANGED files alone unless you add `--changed`. `accept` also takes
+a folder name. Files that the operating system rewrites by itself, such as
+`.DS_Store` and `Thumbs.db`, are ignored.
 
 ## What it promises
 

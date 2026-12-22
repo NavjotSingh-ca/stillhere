@@ -60,7 +60,7 @@ def run_check(args):
 def run_repair(args):
     restored, failed = repair(args.folder, args.copy, include_changed=args.changed)
     show("Restored", restored, sys.maxsize)
-    show("No good copy found", failed, sys.maxsize)
+    show("Could not restore (no exact copy found, or writing failed)", failed, sys.maxsize)
     if not restored and not failed:
         print("Nothing needed repair.")
     return 1 if failed else 0

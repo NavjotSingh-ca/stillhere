@@ -7,6 +7,7 @@ experiments/measure.py for how much each one misses.
 
 import gzip
 import struct
+import warnings
 import zipfile
 import zlib
 from pathlib import Path
@@ -55,9 +56,12 @@ def _zip(path):
         for info in z.infolist():
             if info.flag_bits & 1:  # password protected: cannot look inside
                 continue
-            with z.open(info) as member:
-                while member.read(CHUNK):
-                    pass
+            try:
+                with z.open(info) as member:
+                    while member.read(CHUNK):
+                        pass
+            except NotImplementedError:  # packed in a way Python cannot unpack
+                continue
     return None
 
 
@@ -126,10 +130,12 @@ def _picture(path):
     except ImportError:
         return None
     try:
-        with Image.open(path) as im:
-            for frame in range(getattr(im, "n_frames", 1)):
-                im.seek(frame)
-                im.load()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # odd metadata is not damage
+            with Image.open(path) as im:
+                for frame in range(getattr(im, "n_frames", 1)):
+                    im.seek(frame)
+                    im.load()
     except Image.DecompressionBombError:
         return None  # very large, not broken
     except UnidentifiedImageError:

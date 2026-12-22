@@ -6,6 +6,7 @@ import zipfile
 import pytest
 from PIL import Image
 
+from stillhere import core
 from stillhere.cli import main
 from stillhere.core import ASIDE, RECORD, RecordError, accept, check, load, repair, verify
 from stillhere.formats import problem
@@ -208,3 +209,44 @@ def test_video_and_sound_cut_short(tmp_path):
         assert problem(path) == "ends too early", name
     (tmp_path / "padded.mp4").write_bytes(video + bytes(12))
     assert problem(tmp_path / "padded.mp4") is None
+
+
+def test_system_clutter_is_ignored(tmp_path):
+    for name in [".DS_Store", "Thumbs.db", "x.jpg.stillhere-part"]:
+        (tmp_path / name).write_bytes(b"x")
+    assert check(tmp_path).new == []
+
+
+def test_accept_a_whole_folder(folder):
+    shutil.rmtree(folder / "2019")
+    assert accept(folder, ["2019"]) == []
+    assert list(load(folder)) == ["letter.txt"]
+
+
+def test_repair_brings_back_a_file_the_disk_cannot_read(folder, tmp_path, monkeypatch):
+    backup = tmp_path / "backup"
+    shutil.copytree(folder, backup)
+    real, bad = core.digest, folder / "letter.txt"
+    original = bad.read_bytes()
+
+    def digest(path):
+        # Stands in for a bad sector: the file there now fails, its replacement reads.
+        if path == bad and not (folder / ASIDE / "letter.txt").exists():
+            raise OSError(5, "Input/output error")
+        return real(path)
+
+    monkeypatch.setattr(core, "digest", digest)
+    assert repair(folder, backup) == (["letter.txt"], [])
+    assert bad.read_bytes() == original
+
+
+def test_zip_with_unsupported_packing_is_not_called_damaged(tmp_path, monkeypatch):
+    path = tmp_path / "a.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("inside.txt", "hello")
+
+    def refuse(*args, **kwargs):
+        raise NotImplementedError("compression type 9 (deflate64)")
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", refuse)
+    assert problem(path) is None
