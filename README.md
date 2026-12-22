@@ -57,21 +57,28 @@ On six sample files from cameras, phones and encoders (JPEG, HEIC, AVIF, WAV),
 none was flagged, all cut copies were noticed, and one flipped bit usually was
 not (0 to 31 times in 200).
 
-## Use
+## Get it
 
-Needs Python 3.10 or newer. From a copy of this repository:
+**Without installing anything else:** download the file for Windows, macOS or
+Linux from this project's Releases page, unpack it and open `stillhere`. It is
+not signed with a paid certificate, so your computer may warn you the first time;
+`HOW-TO-OPEN.txt` inside says what to do.
+
+![The stillhere window after a check found a damaged photo](docs/window.png)
+
+1. Choose your folder and press **Check**. Do this before every backup.
+2. If something is damaged, choose your backup and press **Repair**.
+
+**With Python 3.10 or newer**, from a copy of this repository:
 
 ```sh
 pip install '.[photos]'
+stillhere window                  # the window above
 stillhere check FOLDER            # run it before every backup
 stillhere verify FOLDER BACKUP    # is the backup complete and exact?
 stillhere repair FOLDER BACKUP    # bring back damaged or missing files
 stillhere accept FOLDER FILE      # "I changed or deleted that on purpose"
 ```
-
-Prefer buttons to typing? `stillhere window` opens this:
-
-![The stillhere window after a check found a damaged photo](docs/window.png)
 
 Without `[photos]` it has no dependencies, and only skips opening pictures other
 than PNG. Nothing is sent anywhere.
