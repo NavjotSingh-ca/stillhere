@@ -250,3 +250,26 @@ def test_zip_with_unsupported_packing_is_not_called_damaged(tmp_path, monkeypatc
 
     monkeypatch.setattr(zipfile.ZipFile, "open", refuse)
     assert problem(path) is None
+
+
+@pytest.mark.parametrize(
+    "typed", ["full", "2019/../letter.txt", "./letter.txt", "from above", "."]
+)
+def test_accept_understands_how_people_type_paths(folder, monkeypatch, typed):
+    flip(folder / "letter.txt")
+    if typed == "full":
+        typed = str(folder / "letter.txt")
+    elif typed == "from above":
+        monkeypatch.chdir(folder.parent)
+        typed = "photos/letter.txt"
+    assert accept(folder, [typed]) == []
+    assert sorted(load(folder)) == ["2019/cat.png", "letter.txt"]
+    assert not check(folder).bad
+
+
+def test_accept_refuses_anything_outside_the_folder(folder, tmp_path):
+    (tmp_path / "other.txt").write_text("x")
+    before = (folder / RECORD).read_bytes()
+    for typed in [str(tmp_path / "other.txt"), "../other.txt"]:
+        assert accept(folder, [typed]) == [typed]
+    assert (folder / RECORD).read_bytes() == before

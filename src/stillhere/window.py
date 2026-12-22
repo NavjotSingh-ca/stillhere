@@ -35,7 +35,8 @@ def run(arguments):
             pass
         except Exception as error:  # show it: a window that just stops says nothing
             print(f"Something went wrong: {error}")
-    return out.getvalue().strip()
+    # A file name need not be valid text, and the window can only show text.
+    return out.getvalue().encode("utf-8", "backslashreplace").decode("utf-8").strip()
 
 
 class Window:

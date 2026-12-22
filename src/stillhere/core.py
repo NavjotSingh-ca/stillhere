@@ -212,26 +212,54 @@ def accept(root, names):
     record, unknown = load(root), []
     expanded = []
     for given in names:
-        given = Path(given).as_posix()
-        if (root / given).is_dir() or not (root / given).exists():
+        name = _inside(root, given, record)
+        if name is None:
+            unknown.append(str(given))
+            continue
+        path = root / name
+        if path.is_dir() or (name not in record and not path.exists()):
             # A folder stands for everything in it, recorded or present now.
-            inside = {n for n in record if n.startswith(given + "/")}
-            if (root / given).is_dir():
-                inside |= {f"{given}/{n}" for n in walk(root / given, lambda error: None)}
-            if inside:
-                expanded += sorted(inside)
+            prefix = "" if name == "." else f"{name}/"
+            found = {n for n in record if n.startswith(prefix)}
+            if path.is_dir():
+                found |= {prefix + n for n in walk(path, lambda error: None)}
+            if found:
+                expanded += sorted(found)
                 continue
-        expanded.append(given)
+        expanded.append(name)
     for name in expanded:
         path = root / name
-        inside = path.resolve().is_relative_to(root.resolve())
-        if inside and path.is_file() and not path.is_symlink():
+        if path.is_file() and not path.is_symlink():
             stat = path.stat()
             record[name] = Entry(digest(path), stat.st_size, stat.st_mtime_ns)
         elif record.pop(name, None) is None:
             unknown.append(name)
     save(root, record)
     return unknown
+
+
+def _inside(root, given, record):
+    """Turn what a person typed into a name relative to `root`, or None.
+
+    Accepts a name as 'check' prints it, a full path, or a path from where the
+    person is standing. Nothing outside the folder gets through.
+    """
+    given = Path(given)
+    top = root.resolve()
+    if not given.is_absolute():
+        plain = given.as_posix()
+        if plain in record:
+            return plain
+        # "photos/cat.jpg", typed from the folder above "photos".
+        if not os.path.lexists(root / given) and os.path.lexists(given):
+            given = given.absolute()
+    full = given if given.is_absolute() else top / given
+    # Resolve the folders but not a final link, then check it is still inside.
+    full = Path(os.path.normpath(full))
+    full = full.parent.resolve() / full.name if full != top else full
+    if not full.is_relative_to(top):
+        return None
+    return full.relative_to(top).as_posix()
 
 
 def _holds(path, sha256):

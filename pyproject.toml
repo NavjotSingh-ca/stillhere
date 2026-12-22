@@ -17,6 +17,9 @@ photos = ["pillow>=10"]
 [project.scripts]
 stillhere = "stillhere.cli:main"
 
+[project.gui-scripts]
+stillhere-window = "stillhere.window:open_window"
+
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6", "pillow>=10"]
 
