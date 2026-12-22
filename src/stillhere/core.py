@@ -53,6 +53,7 @@ class Report:
     changed: list = field(default_factory=list)  # photos, video, sound
     moved: list = field(default_factory=list)  # (old, new)
     unchanged: int = 0
+    unsaved: str = ""  # why the record could not be written
 
     @property
     def bad(self):
@@ -199,7 +200,10 @@ def check(root, write=True, progress=None):
             report.missing.append(name)
 
     if write:
-        save(root, record)
+        try:
+            save(root, record)
+        except OSError as error:  # a locked card or a DVD: still say what was found
+            report.unsaved = error.strerror or str(error)
     return report
 
 

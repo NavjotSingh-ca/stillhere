@@ -283,3 +283,25 @@ def test_verify_accepts_the_other_spelling_of_an_accent(tmp_path):
     (backup / "cafe\u0301.txt").write_text("x")
     check(folder)
     assert verify(folder, backup) == (1, [], [], [])
+
+
+def test_report_is_shown_when_the_record_cannot_be_saved(tmp_path, monkeypatch, capsys):
+    (tmp_path / "bad.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    def refuse(*args):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(core, "save", refuse)
+    assert main(["check", str(tmp_path)]) == 1
+    said = capsys.readouterr().out
+    assert "bad.png" in said and "Could not save the record" in said
+
+
+def test_ctrl_c_is_not_a_traceback(tmp_path, monkeypatch, capsys):
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(core, "digest", stop)
+    (tmp_path / "a").write_text("a")
+    assert main(["check", str(tmp_path)]) == 130
+    assert "Stopped" in capsys.readouterr().err

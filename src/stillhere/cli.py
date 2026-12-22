@@ -50,13 +50,16 @@ def run_check(args):
     print(f"\n{report.unchanged} unchanged, {len(report.new)} new.")
     if not can_decode_pictures():
         print("Note: pictures other than PNG were not opened. Install 'stillhere[photos]'.")
-    if first and not args.dry_run:
+    if report.unsaved:
+        print(f"Could not save the record in this folder ({report.unsaved}).")
+        print("Changes made after today will not be noticed.")
+    elif first and not args.dry_run:
         print("This was the first look. Run it again later to catch changes.")
     if report.bad:
         print(args.how_to_fix)
         return 1
     print("Nothing damaged or missing was found.")
-    return 0
+    return 2 if report.unsaved else 0
 
 
 def run_repair(args):
@@ -155,6 +158,9 @@ def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None):
         sys.stdout.reconfigure(errors="backslashreplace")
     try:
         return args.run(args)
+    except KeyboardInterrupt:
+        print("\nStopped. Run the same command again when you are ready.", file=sys.stderr)
+        return 130
     except (RecordError, OSError) as error:
         print(f"stillhere: {error}", file=sys.stderr)
         return 2
