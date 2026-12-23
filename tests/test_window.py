@@ -68,3 +68,34 @@ def test_progress_reaches_the_window(tmp_path):
     seen = []
     run(["check", "--", str(tmp_path)], progress=seen.append)
     assert seen == [1, 2]
+
+
+@needs_screen
+def test_the_window_asks_twice_before_giving_up_on_damage(tmp_path, monkeypatch):
+    folder = tmp_path / "files"
+    folder.mkdir()
+    (folder / "a.txt").write_text("abc")
+    check(folder)
+    stat = (folder / "a.txt").stat()
+    (folder / "a.txt").write_text("abd")
+    os.utime(folder / "a.txt", ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    answers, asked = [True, False], []
+
+    def ask(title, *args, **kwargs):
+        asked.append(title)
+        return answers.pop(0)
+
+    monkeypatch.setattr("tkinter.messagebox.askyesno", ask)
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(str(error))
+    try:
+        window = Window(root, memory=tmp_path / "memory.json")
+        window.folder.set(str(folder))
+        window.accept()
+        assert "look damaged" in finish(root, window)
+        assert asked == ["Are you sure?", "Damaged files"]
+    finally:
+        root.destroy()
+    assert "DAMAGED" in run(["check", "--", str(folder)])

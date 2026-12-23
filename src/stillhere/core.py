@@ -76,8 +76,11 @@ def walk(root, on_error):
             if name.startswith(RECORD) or name.endswith(PART) or name.lower() in SKIP_FILES:
                 continue
             path = Path(folder, name)
-            if path.is_symlink() or not path.is_file():
-                continue
+            try:
+                if path.is_symlink() or not path.is_file():
+                    continue
+            except OSError:
+                pass  # a failing disk: pass it on, so it is reported as unreadable
             yield path.relative_to(root).as_posix()
 
 
@@ -125,12 +128,16 @@ def save(root, record):
     """Write the record in one step, keeping the previous one as .old."""
     path = Path(root, RECORD)
     temp = Path(root, RECORD + ".new")
+    body = HEADER + "".join(
+        f"{e.sha256}\t{e.size}\t{e.mtime_ns}\t{_escape(name)}\n"
+        for name, e in sorted(record.items())
+    )
+    text = f"{body}{END}{_seal(body)}\n"
+    # Writing the same record again would replace .old, the one way back.
+    if path.exists() and path.read_bytes() == text.encode("utf-8", "surrogateescape"):
+        return
     with open(temp, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
-        body = HEADER + "".join(
-            f"{e.sha256}\t{e.size}\t{e.mtime_ns}\t{_escape(name)}\n"
-            for name, e in sorted(record.items())
-        )
-        f.write(f"{body}{END}{_seal(body)}\n")
+        f.write(text)
         f.flush()
         os.fsync(f.fileno())
     if path.exists():
@@ -384,7 +391,11 @@ def repair(root, copy, include_changed=False):
             if by_hash is None:
                 by_hash = {}
                 for other in walk(copy, lambda error: None):
-                    by_hash.setdefault((copy / other).stat().st_size, []).append(copy / other)
+                    try:
+                        size = (copy / other).stat().st_size
+                    except OSError:  # the copy has bad spots of its own
+                        continue
+                    by_hash.setdefault(size, []).append(copy / other)
             source = next(
                 (p for p in by_hash.get(want.size, []) if _holds(p, want.sha256)), None
             )

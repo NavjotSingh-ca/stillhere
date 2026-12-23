@@ -188,9 +188,20 @@ def test_verify_writes_nothing(folder, tmp_path):
     assert (folder / RECORD).read_bytes() == before
 
 
-def test_accept_all(folder):
+def test_accept_all_never_accepts_damage_by_itself(folder, tmp_path, capsys):
+    backup = tmp_path / "backup"
+    shutil.copytree(folder, backup)
     flip(folder / "letter.txt")
-    assert main(["accept", str(folder), "--all"]) == 0
+    (folder / "2019" / "cat.png").unlink()
+
+    assert main(["accept", str(folder), "--all"]) == 1
+    assert "look damaged" in capsys.readouterr().out
+    assert repair(folder, backup) == (["letter.txt"], [])
+
+
+def test_accept_damaged_too_when_asked(folder):
+    flip(folder / "letter.txt")
+    assert main(["accept", str(folder), "--all", "--damaged-too"]) == 0
     assert main(["check", str(folder)]) == 0
 
 
@@ -318,3 +329,35 @@ def test_a_folder_is_not_its_own_backup(folder, inside):
 def test_formats_the_decoder_does_not_know_are_not_called_damaged(tmp_path, name, start):
     (tmp_path / name).write_bytes(start + bytes(100))
     assert problem(tmp_path / name) is None
+
+
+def test_checking_again_keeps_the_way_back(folder):
+    good = load(folder)["letter.txt"].sha256
+    (folder / "letter.txt").write_text("a new letter")
+    accept(folder, ["letter.txt"])
+    check(folder)
+    check(folder)
+    assert good in (folder / (RECORD + ".old")).read_text()
+
+
+def test_one_failing_entry_does_not_stop_the_check(folder, monkeypatch):
+    (folder / "cursed").write_text("z")
+    real = type(folder).is_file
+
+    def is_file(self):
+        if self.name == "cursed":
+            raise OSError(5, "Input/output error")
+        return real(self)
+
+    real_digest = core.digest
+
+    def digest(path):
+        if path.name == "cursed":
+            raise OSError(5, "Input/output error")
+        return real_digest(path)
+
+    monkeypatch.setattr(type(folder), "is_file", is_file)
+    monkeypatch.setattr(core, "digest", digest)
+    report = check(folder)
+    assert list(report.unreadable) == ["cursed"]
+    assert report.unchanged == 2

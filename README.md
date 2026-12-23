@@ -1,5 +1,8 @@
 # stillhere
 
+[![tests](https://github.com/NavjotSingh-ca/stillhere/actions/workflows/tests.yml/badge.svg)](https://github.com/NavjotSingh-ca/stillhere/actions/workflows/tests.yml)
+[![download](https://github.com/NavjotSingh-ca/stillhere/actions/workflows/download.yml/badge.svg)](https://github.com/NavjotSingh-ca/stillhere/actions/workflows/download.yml)
+
 **Find out your photos and documents are damaged while you still have a good copy.**
 
 For people who keep a folder of things they cannot replace, and a backup of it.
@@ -13,11 +16,11 @@ $ stillhere check ~/Photos
 DAMAGED (1):
   2019/cat.jpg: its contents changed, but its size and date did not
 
-4211 unchanged, 12 new.
-Do not copy this folder over your backup. Repair it first:
+2 unchanged, 0 new.
+Do not copy this folder over your backup yet. To bring files back:
   stillhere repair FOLDER BACKUP
 If you changed or deleted a file on purpose:
-  stillhere accept FOLDER FILE
+  stillhere accept FOLDER FILE     (or --all)
 
 $ stillhere repair ~/Photos /media/backup/Photos
 Restored (1):
@@ -60,7 +63,7 @@ catches those. Reproduce with `experiments/real_files.py`.
 ## Get it
 
 **Without installing anything else:** download the file for Windows, macOS or
-Linux from this project's Releases page, unpack it and open `stillhere`. It is
+Linux from the [latest release](https://github.com/NavjotSingh-ca/stillhere/releases/latest), unpack it and open `stillhere`. It is
 not signed with a paid certificate, so your computer may warn you the first time;
 `HOW-TO-OPEN.txt` inside says what to do.
 
@@ -93,13 +96,14 @@ than PNG. Nothing is sent anywhere.
 | Changed on purpose | Another kind of file was edited normally. It is recorded as it is now |
 
 `repair` leaves CHANGED files alone unless you add `--changed`. `accept` also takes
-a folder name. Files that the operating system rewrites by itself, such as
+a folder name. `accept --all` does not accept a damaged file that could still be
+repaired; that takes its name, or `--damaged-too` (the window asks a second time). Files that the operating system rewrites by itself, such as
 `.DS_Store` and `Thumbs.db`, are ignored.
 
 ## What it promises
 
 - `check` never changes your files. It writes one record, `.stillhere.tsv`, in
-  the folder and keeps the previous one as `.stillhere.tsv.old`.
+  the folder and keeps the one from before the last change as `.stillhere.tsv.old`.
 - `repair` only uses a copy whose bytes match the record exactly. The damaged
   file is moved to `.stillhere-damaged/`, not deleted.
   A test does random harm to a folder and its backup 1,000 times and checks that
@@ -146,4 +150,8 @@ files back from your backup only when they match exactly, and has a window with
 buttons. It is new, and has not yet been used on many people's libraries. Keep
 your backups.
 
-MIT licence.
+## Help
+
+Something flagged that is fine, or missed that is broken? That is the most useful
+report there is: [open an issue](https://github.com/NavjotSingh-ca/stillhere/issues/new/choose).
+See [CONTRIBUTING.md](CONTRIBUTING.md). MIT licence.

@@ -6,6 +6,11 @@ from . import __version__
 from .core import RECORD, RecordError, accept, check, load, repair, verify
 from .formats import can_decode_pictures
 
+HOW_TO_ACCEPT_DAMAGED = (
+    "Repair them from your backup. If you are certain you changed them yourself, "
+    "name them, or add --damaged-too."
+)
+
 HOW_TO_FIX = """Do not copy this folder over your backup yet. To bring files back:
   stillhere repair FOLDER BACKUP
 If you changed or deleted a file on purpose:
@@ -81,10 +86,18 @@ def run_verify(args):
     return 1 if different or missing or unrecorded else 0
 
 
+LEFT_DAMAGED = "Left as they were, because they look damaged"
+
+
 def run_accept(args):
+    left = []
     if args.all:
         report = check(args.folder, write=False)
-        files = [*report.damaged, *report.changed, *report.missing]
+        # A damaged file with a good fingerprint can still be repaired. Accepting
+        # it would throw that away, so it takes a second, deliberate step.
+        good = load(args.folder)
+        left = [] if args.damaged_too else [n for n in report.damaged if n in good]
+        files = [n for n in [*report.damaged, *report.changed, *report.missing] if n not in left]
     else:
         files = args.files
     if not files and not args.all:
@@ -96,7 +109,12 @@ def run_accept(args):
     unknown = accept(args.folder, files)
     for name in unknown:
         print(f"stillhere: {name} is not a file in this folder or its record", file=sys.stderr)
-    return 2 if unknown else 0
+    if args.all:
+        print(f"{len(files)} accepted.")
+    show(LEFT_DAMAGED, left, sys.maxsize)
+    if left:
+        print(args.how_to_accept_damaged)
+    return 2 if unknown else 1 if left else 0
 
 
 def run_window(args):
@@ -141,6 +159,9 @@ def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None):
     a.add_argument("folder")
     a.add_argument("files", nargs="*", help="paths as 'check' prints them")
     a.add_argument("--all", action="store_true", help="everything 'check' complains about")
+    a.add_argument(
+        "--damaged-too", action="store_true", help="with --all, accept damaged files as well"
+    )
     a.set_defaults(run=run_accept)
 
     w = sub.add_parser("window", help="open a window with buttons")
@@ -148,6 +169,9 @@ def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None):
 
     args = parser.parse_args(argv)
     args.how_to_fix = how_to_fix
+    args.how_to_accept_damaged = (
+        HOW_TO_ACCEPT_DAMAGED if how_to_fix == HOW_TO_FIX else "Repair them from your backup."
+    )
     args.progress = progress
     for name in ("folder", "copy"):
         value = getattr(args, name, None)

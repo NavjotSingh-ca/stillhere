@@ -4,15 +4,17 @@ It runs the same commands as the terminal and shows the same words.
 """
 
 import contextlib
+import ctypes
 import io
 import json
 import queue
+import sys
 import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext
 
-from .cli import main
+from .cli import LEFT_DAMAGED, main
 
 WELCOME = """1. Choose the folder with your photos or documents.
 2. Press "Check". Do this before every backup.
@@ -133,6 +135,18 @@ class Window:
         ):
             self.start("accept", needs_backup=False, extra=["--all"])
 
+    def offer_damaged(self, text):
+        """Ask separately before giving up the chance to repair a file."""
+        if messagebox.askyesno(
+            "Damaged files",
+            "Some files look damaged, so they were not accepted. You can still repair "
+            "them from your backup.\n\nAccept them anyway? Only say Yes if you opened "
+            "them and they are right. After that they cannot be repaired.",
+            default="no",
+            icon="warning",
+        ):
+            self.start("accept", needs_backup=False, extra=["--all", "--damaged-too"])
+
     def start(self, command, needs_backup, extra=()):
         folder, backup = self.folder.get().strip(), self.backup.get().strip()
         if not folder or (needs_backup and not backup):
@@ -168,9 +182,14 @@ class Window:
         self.say(text or "Done.")
         for button in self.buttons:
             button.configure(state="normal")
+        if LEFT_DAMAGED in (text or ""):
+            self.offer_damaged(text)
 
 
 def open_window():
+    if sys.platform == "win32":  # otherwise Windows stretches the text until it blurs
+        with contextlib.suppress(Exception):
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
     root = tk.Tk()
     Window(root)
     root.mainloop()

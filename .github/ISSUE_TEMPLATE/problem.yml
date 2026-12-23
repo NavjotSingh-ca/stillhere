@@ -1,0 +1,15 @@
+name: Something is wrong
+description: A false alarm, missed damage, or anything that did not work
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: Please do not attach private photos. Copy the message if there was one.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Computer (Windows, macOS or Linux) and stillhere version
+  - type: input
+    attributes:
+      label: File type, and the camera or program that made it
