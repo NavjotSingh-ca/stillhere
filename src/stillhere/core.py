@@ -40,6 +40,14 @@ class RecordError(Exception):
     pass
 
 
+class NoRecord(RecordError):
+    pass
+
+
+class DamagedRecord(RecordError):
+    pass
+
+
 @dataclass(frozen=True)
 class Entry:
     sha256: str
@@ -104,16 +112,43 @@ def _unescape(text):
 
 def load(root):
     path = Path(root, RECORD)
-    if not path.exists():
-        return {}
+    return _parse(path) if path.exists() else {}
+
+
+def restore_record(root):
+    """Get going again after the record itself is damaged.
+
+    The damaged one is set aside, not deleted. Returns "earlier" if the record
+    from before the last change could be used, "fresh" if there was none, and
+    None if nothing was wrong.
+    """
+    path = Path(root, RECORD)
+    try:
+        load(root)
+        return None
+    except DamagedRecord:
+        pass
+    before = Path(root, RECORD + ".old")
+    try:
+        usable = before.exists() and _parse(before) is not None
+    except DamagedRecord:
+        usable = False
+    aside, number = Path(root, RECORD + ".damaged"), 1
+    while aside.exists():
+        number += 1
+        aside = Path(root, f"{RECORD}.damaged.{number}")
+    os.replace(path, aside)
+    if usable:
+        shutil.copyfile(before, path)
+    return "earlier" if usable else "fresh"
+
+
+def _parse(path):
     record = {}
     text = path.read_text(encoding="utf-8", errors="surrogateescape")
     body, mark, seal = text.rpartition(END)
     if not mark or seal.strip() != _seal(body):
-        raise RecordError(
-            f"the record {path} is damaged or was edited by hand. The one before it "
-            f"is {RECORD}.old: rename that to {RECORD} to use it"
-        )
+        raise DamagedRecord(f"the record {path} is damaged or was edited by hand")
     for number, line in enumerate(body.split("\n"), 1):
         if not line or line.startswith("#"):
             continue
@@ -124,7 +159,7 @@ def load(root):
                 raise ValueError  # a record must not point outside its folder
             record[name] = Entry(sha, int(size), int(mtime))
         except ValueError:
-            raise RecordError(f"line {number} of {path} is damaged") from None
+            raise DamagedRecord(f"line {number} of {path} is damaged") from None
     return record
 
 
@@ -304,7 +339,7 @@ def verify(root, copy):
     _refuse_self(root, copy)
     record = load(root)
     if not record:
-        raise RecordError(f"{root} has no record yet; run 'stillhere check' on it first")
+        raise NoRecord(f"{root} has no record yet")
     matching, different, missing = 0, [], []
     # An accented name can be stored two ways, and copying between systems (a Mac
     # and a USB disk, say) can switch from one to the other.
@@ -340,7 +375,7 @@ def protect(root, percent=10, progress=None, upkeep=True):
     root = Path(root)
     record = load(root)
     if not record:
-        raise RecordError(f"{root} has no record yet; run 'stillhere check' on it first")
+        raise NoRecord(f"{root} has no record yet")
     (root / recovery.FOLDER).mkdir(exist_ok=True)
     (root / recovery.FOLDER / "percent").write_text(f"{percent}\n", encoding="ascii")
     made, had, failed = 0, 0, []
@@ -456,7 +491,7 @@ def repair(root, copies=(), include_changed=False, never_good=None):
         _refuse_self(root, copy)
     record = load(root)
     if not record:
-        raise RecordError(f"{root} has no record yet; run 'stillhere check' on it first")
+        raise NoRecord(f"{root} has no record yet")
     if not copies and protection(root) is None:
         raise RecordError(
             "there is nothing to repair from. Choose a backup. (Repair data can be "

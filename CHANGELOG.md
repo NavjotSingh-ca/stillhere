@@ -1,5 +1,13 @@
 # Changes
 
+## 0.3.3
+
+- If the program's own record is damaged, the window now offers to carry on with
+  the earlier one (`restore-record` in the terminal).
+- A disconnected disk gets a plain message instead of command-line help.
+- The window never tells you to type a command.
+- "Is my backup complete?" now answers yes or no.
+
 ## 0.3.2
 
 - `check` now reads repair data too, and makes it again if it has spoiled.

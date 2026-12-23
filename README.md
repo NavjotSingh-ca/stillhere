@@ -137,6 +137,7 @@ stillhere verify FOLDER BACKUP    # is the backup complete and exact?
 stillhere repair FOLDER BACKUP    # bring back damaged or missing files (several backups work)
 stillhere protect FOLDER          # make repair data; --percent 20 for more
 stillhere accept FOLDER FILE      # "I changed or deleted that on purpose"
+stillhere restore-record FOLDER   # carry on if stillhere's own record is damaged
 stillhere export FOLDER           # fingerprints for `sha256sum -c`, without stillhere
 ```
 

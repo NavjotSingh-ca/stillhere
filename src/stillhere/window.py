@@ -34,6 +34,12 @@ To bring files back, press "Repair" (choose your backup first, if you have one).
 If you made these changes yourself, press "Those changes were on purpose"."""
 
 
+WORDS = {
+    "first": 'Press "Check" first.',
+    "damaged record": "Nothing has been changed yet.",
+}
+
+
 WORKING = "Working. A large folder can take a while..."
 
 
@@ -42,7 +48,7 @@ def run(arguments, progress=None):
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         try:
-            main(arguments, how_to_fix=HOW_TO_FIX, progress=progress)
+            main(arguments, how_to_fix=HOW_TO_FIX, progress=progress, words=WORDS)
         except SystemExit:
             pass
         except Exception as error:  # show it: a window that just stops says nothing
@@ -157,6 +163,14 @@ class Window:
         ):
             self.start("accept", needs_backup=False, extra=["--all", "--damaged-too"])
 
+    def offer_record(self):
+        if messagebox.askyesno(
+            "The record is damaged",
+            "stillhere's own list of your files is damaged. Your files have not been "
+            "touched.\n\nSet it aside and carry on with the earlier one?",
+        ):
+            self.start("restore-record", needs_backup=False)
+
     def start(self, command, needs_backup, extra=()):
         folder, backup = self.folder.get().strip(), self.backup.get().strip()
         if not folder or (needs_backup and not backup):
@@ -196,6 +210,8 @@ class Window:
             button.configure(state="normal")
         if LEFT_DAMAGED in (text or ""):
             self.offer_damaged(text)
+        elif WORDS["damaged record"] in (text or ""):
+            self.offer_record()
 
 
 def open_window():

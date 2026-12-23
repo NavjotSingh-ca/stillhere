@@ -8,7 +8,17 @@ from PIL import Image
 
 from stillhere import core
 from stillhere.cli import main
-from stillhere.core import ASIDE, RECORD, RecordError, accept, check, load, repair, verify
+from stillhere.core import (
+    ASIDE,
+    RECORD,
+    RecordError,
+    accept,
+    check,
+    load,
+    repair,
+    restore_record,
+    verify,
+)
 from stillhere.formats import problem
 
 
@@ -361,3 +371,19 @@ def test_one_failing_entry_does_not_stop_the_check(folder, monkeypatch):
     report = check(folder)
     assert list(report.unreadable) == ["cursed"]
     assert report.unchanged == 2
+
+
+def test_restore_record_uses_the_earlier_one_and_keeps_the_damaged_one(folder):
+    assert restore_record(folder) is None
+    (folder / "second.txt").write_text("2")
+    check(folder)
+    (folder / RECORD).write_text("junk")
+    assert restore_record(folder) == "earlier"
+    assert "letter.txt" in load(folder)
+    assert (folder / (RECORD + ".damaged")).read_text() == "junk"
+
+
+def test_restore_record_with_nothing_earlier_starts_afresh(folder):
+    (folder / RECORD).write_text("junk")
+    assert restore_record(folder) == "fresh"
+    assert check(folder).new

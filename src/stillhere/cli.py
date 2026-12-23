@@ -5,6 +5,8 @@ from pathlib import Path
 from . import __version__
 from .core import (
     RECORD,
+    DamagedRecord,
+    NoRecord,
     RecordError,
     accept,
     check,
@@ -13,6 +15,7 @@ from .core import (
     protect,
     protection,
     repair,
+    restore_record,
     verify,
 )
 from .formats import can_decode_pictures
@@ -26,6 +29,13 @@ HOW_TO_FIX = """Do not copy this folder over your backup yet. To bring files bac
   stillhere repair FOLDER BACKUP
 If you changed or deleted a file on purpose:
   stillhere accept FOLDER FILE     (or --all)"""
+
+
+# What to do next, in the words of the terminal. The window has its own.
+TERMINAL = {
+    "first": "Run 'stillhere check' on this folder first.",
+    "damaged record": "To carry on: stillhere restore-record FOLDER",
+}
 
 
 def show(title, lines, limit=20):
@@ -126,6 +136,12 @@ def run_verify(args):
     show("MISSING from the copy", missing, limit)
     show("Not checked: new since the last 'check'", unrecorded, limit)
     print(f"\n{matching} files in the copy match exactly.")
+    if not (different or missing or unrecorded):
+        print("Your backup is complete.")
+    elif different or missing:
+        print("Your backup is NOT complete.")
+    else:
+        print("Run 'check' again, then ask once more.")
     return 1 if different or missing or unrecorded else 0
 
 
@@ -147,13 +163,12 @@ def run_accept(args):
         print("stillhere: name the files, or use --all", file=sys.stderr)
         return 2
     if not load(args.folder):
-        print("stillhere: run 'check' on this folder first", file=sys.stderr)
-        return 2
+        raise NoRecord(f"{args.folder} has no record yet")
     unknown = accept(args.folder, files)
     for name in unknown:
         print(f"stillhere: {name} is not a file in this folder or its record", file=sys.stderr)
     if args.all:
-        print(f"{len(files)} accepted.")
+        print(f"{len(files)} accepted." if files else "There was nothing to accept.")
     show(LEFT_DAMAGED, left, sys.maxsize)
     if left:
         print(args.how_to_accept_damaged)
@@ -171,7 +186,20 @@ def run_window(args):
     return 0
 
 
-def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None):
+def run_restore_record(args):
+    used = restore_record(args.folder)
+    if used is None:
+        print("The record is fine. Nothing was changed.")
+        return 0
+    print("The damaged record was set aside.")
+    if used == "earlier":
+        print("The one from before the last change is in use again.")
+    else:
+        print("There was no earlier one, so the next check starts afresh.")
+    return 0
+
+
+def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None, words=TERMINAL):
     parser = argparse.ArgumentParser(
         prog="stillhere",
         description="Find out your photos and documents are damaged while you still "
@@ -221,6 +249,10 @@ def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None):
     e.add_argument("folder")
     e.set_defaults(run=run_export)
 
+    s = sub.add_parser("restore-record", help="carry on after the record itself is damaged")
+    s.add_argument("folder")
+    s.set_defaults(run=run_restore_record)
+
     w = sub.add_parser("window", help="open a window with buttons")
     w.set_defaults(run=run_window)
 
@@ -234,7 +266,9 @@ def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None):
         given = getattr(args, name, None)
         for value in given if isinstance(given, list) else [given]:
             if value is not None and not Path(value).is_dir():
-                parser.error(f"{value} is not a folder")
+                print(f"{value} is not a folder that can be opened.", file=sys.stderr)
+                print("If it is on a USB or network disk, is that connected?", file=sys.stderr)
+                return 2
     # File names need not be valid text; printing them must not crash.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
@@ -243,6 +277,12 @@ def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None):
     except KeyboardInterrupt:
         print("\nStopped. Run the same command again when you are ready.", file=sys.stderr)
         return 130
+    except NoRecord as error:
+        print(f"stillhere: {error}. {words['first']}", file=sys.stderr)
+        return 2
+    except DamagedRecord as error:
+        print(f"stillhere: {error}. {words['damaged record']}", file=sys.stderr)
+        return 2
     except (RecordError, OSError) as error:
         print(f"stillhere: {error}", file=sys.stderr)
         return 2

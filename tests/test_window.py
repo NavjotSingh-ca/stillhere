@@ -123,3 +123,38 @@ def test_protect_then_repair_with_no_backup(tmp_path):
     finally:
         root.destroy()
     assert (folder / "a.txt").read_text() == "hello " * 100
+
+
+def test_the_window_never_talks_about_commands(tmp_path):
+    folder = tmp_path / "files"
+    folder.mkdir()
+    for command in (["verify", "--", str(folder), str(tmp_path)], ["accept", "--all", "--",
+                    str(folder)]):
+        said = run(command)
+        assert 'Press "Check" first' in said and "stillhere check" not in said
+    said = run(["check", "--", str(tmp_path / "unplugged")])
+    assert "is that connected?" in said and "usage:" not in said
+
+
+@needs_screen
+def test_the_window_offers_to_carry_on_after_a_damaged_record(tmp_path, monkeypatch):
+    folder = tmp_path / "files"
+    folder.mkdir()
+    (folder / "a.txt").write_text("a")
+    check(folder)
+    (folder / ".stillhere.tsv").write_text("junk")
+    monkeypatch.setattr("tkinter.messagebox.askyesno", lambda *a, **k: True)
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(str(error))
+    try:
+        window = Window(root, memory=tmp_path / "memory.json")
+        window.folder.set(str(folder))
+        window.check()
+        finish(root, window)
+        assert "set aside" in finish(root, window)
+    finally:
+        root.destroy()
+    assert "Nothing damaged" in run(["check", "--", str(folder)])
+    assert (folder / ".stillhere.tsv.damaged").read_text() == "junk"
