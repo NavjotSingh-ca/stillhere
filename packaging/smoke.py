@@ -3,6 +3,7 @@
 Usage: python packaging/smoke.py path/to/program
 """
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,10 @@ def main(program):
         video.write_bytes(bytes(range(256)) * 400)
         for command in ("check", "protect"):
             assert subprocess.run([program, command, folder], timeout=120).returncode == 0
+        # Damage as a disk does it: the bytes change, the date does not.
+        stat = video.stat()
         video.write_bytes(b"ruined" + video.read_bytes()[6:])
+        os.utime(video, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         assert subprocess.run([program, "repair", folder], timeout=120).returncode == 0
         assert video.read_bytes() == bytes(range(256)) * 400, "repair did not restore"
 
