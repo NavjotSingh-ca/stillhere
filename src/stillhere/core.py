@@ -435,7 +435,7 @@ def _put_back(root, name, source, want):
     return True
 
 
-def repair(root, copies=(), include_changed=False):
+def repair(root, copies=(), include_changed=False, never_good=None):
     """Restore damaged and missing files, only ever to exactly the recorded bytes.
 
     An exact copy in any of `copies` is used first. Failing that, the file is put
@@ -443,7 +443,8 @@ def repair(root, copies=(), include_changed=False):
     or by majority between three damaged versions. Damaged files are moved aside,
     never deleted.
 
-    Returns (restored, not_restored).
+    Returns (restored, not_restored). Files that were already broken when first
+    seen have no good version to return to; they are added to `never_good`.
     """
     root = Path(root)
     if copies is None:
@@ -472,7 +473,8 @@ def repair(root, copies=(), include_changed=False):
     for name in wanted:
         want = record.get(name)
         if want is None:
-            failed.append(name)
+            if never_good is not None:
+                never_good.append(name)
             continue
         try:
             source = _find_copy(copies, name, want, by_hash)

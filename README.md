@@ -55,8 +55,17 @@ A 20 MB file, 20 tries for each kind of damage (`experiments/repair.py`):
 | 20% | 23% | 3.6 MB: 20/20 fixed | 488 bytes: 20/20 fixed |
 
 A repair is only used if the result matches the recorded fingerprint exactly.
-Small files take more room than the table says, at least two blocks of 512 bytes
-each or more.
+
+On 10,495 files from a public collection of camera and test files, protected at
+10%, the repair data took 12.8% more room. 600 files were then damaged and
+repaired (`experiments/scale.py`):
+
+| Damage, 150 files each | Restored byte for byte |
+| --- | --- |
+| One flipped bit | 150 |
+| A bad patch of 5% of the file | 150 |
+| Three bytes, scattered | 150 |
+| Emptied | 76 (small files only; a large one needs a backup) |
 
 **It is not a backup.** The repair data sits in the same folder, so it cannot
 help if the disk dies, the folder is deleted or the computer is stolen.

@@ -70,7 +70,7 @@ def layout(size, percent):
     count = -(-size // block)
     groups = -(-count // GROUP)
     largest = -(-count // max(1, groups))
-    parity = max(2, -(-largest * percent // 100))
+    parity = max(4, -(-largest * percent // 100))
     return block, count, groups, parity
 
 

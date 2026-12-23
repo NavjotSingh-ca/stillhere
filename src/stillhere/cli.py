@@ -103,12 +103,20 @@ def run_export(args):
 
 
 def run_repair(args):
-    restored, failed = repair(args.folder, args.copy, include_changed=args.changed)
+    never_good = []
+    restored, failed = repair(
+        args.folder, args.copy, include_changed=args.changed, never_good=never_good
+    )
     show("Restored", restored, sys.maxsize)
     show("Could not restore (no exact copy found, or writing failed)", failed, sys.maxsize)
-    if not restored and not failed:
+    if never_good:
+        print(
+            f"\n{len(never_good)} other files were already broken the first time they were "
+            "seen, so there is no good version to bring back. 'check' lists them."
+        )
+    if not restored and not failed and not never_good:
         print("Nothing needed repair.")
-    return 1 if failed else 0
+    return 1 if failed or never_good else 0
 
 
 def run_verify(args):

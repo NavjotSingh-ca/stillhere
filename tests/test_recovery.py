@@ -287,3 +287,26 @@ def test_check_notices_and_remakes_spoiled_repair_data(tmp_path, capsys):
     main(["check", str(root)])
     assert "spoiled data" in capsys.readouterr().out
     assert only_data(root).read_bytes() == good
+
+
+def test_files_broken_from_the_start_are_not_called_failures(tmp_path, capsys):
+    root = make_folder(tmp_path, [1000])
+    (root / "half.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    protect(root)
+    never = []
+    assert repair(root, never_good=never) == ([], [])
+    assert never == ["half.png"]
+    assert main(["repair", str(root)]) == 1
+    assert "already broken the first time" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_a_small_file_survives_three_scattered_bytes(tmp_path, seed):
+    rng = random.Random(seed)
+    root = make_folder(tmp_path, [rng.randrange(2000, 40_000)], seed)
+    protect(root)
+    original = (root / "0.bin").read_bytes()
+    for _ in range(3):
+        smash(root / "0.bin", rng.randrange(len(original)), 1)
+    assert check(root).damaged == {} or repair(root)[0] == ["0.bin"]
+    assert (root / "0.bin").read_bytes() == original

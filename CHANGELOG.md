@@ -4,6 +4,9 @@
 
 - `check` now reads repair data too, and makes it again if it has spoiled.
 - Downloads come with checksums and a signed record of which source built them.
+- Small files get at least four repair blocks, so scattered damage beats them
+  far less often.
+- `repair` no longer lists files that were broken when first seen as failures.
 
 ## 0.3.1
 
