@@ -277,3 +277,13 @@ def test_the_older_record_can_still_be_repaired_from(tmp_path):
     shutil.copy(root / ".stillhere.tsv.old", root / ".stillhere.tsv")
     (root / "0.bin").unlink()
     assert len(list((root / recovery.FOLDER).glob("*.rs"))) == 2
+
+
+def test_check_notices_and_remakes_spoiled_repair_data(tmp_path, capsys):
+    root = make_folder(tmp_path, [50_000])
+    protect(root)
+    good = only_data(root).read_bytes()
+    smash(only_data(root), len(good) // 2, 100)
+    main(["check", str(root)])
+    assert "spoiled data" in capsys.readouterr().out
+    assert only_data(root).read_bytes() == good

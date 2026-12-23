@@ -330,9 +330,10 @@ def verify(root, copy):
 def protect(root, percent=10, progress=None, upkeep=True):
     """Make repair data for every recorded file that is still as recorded.
 
-    With `upkeep`, data that is spoiled or of another strength is made again, and
-    data nothing refers to any more is removed. Without it (the automatic step
-    after a check) only what is missing is added and nothing is taken away.
+    Repair data is itself read through, and made again from the healthy file if it
+    is missing, spoiled or of another strength. With `upkeep`, data that nothing
+    refers to any more is also removed; the automatic step after a check never
+    takes anything away.
 
     Returns (newly protected, already protected, names that could not be).
     """
@@ -347,10 +348,7 @@ def protect(root, percent=10, progress=None, upkeep=True):
         if progress:
             progress(number)
         target = recovery.where(root, entry.sha256)
-        if not entry.size or (
-            target.exists()
-            and (not upkeep or recovery.sound(target, entry.size, percent))
-        ):
+        if not entry.size or recovery.sound(target, entry.size, percent):
             had += 1
             continue
         try:

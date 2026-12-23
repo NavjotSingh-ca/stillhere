@@ -1,5 +1,10 @@
 # Changes
 
+## 0.3.2
+
+- `check` now reads repair data too, and makes it again if it has spoiled.
+- Downloads come with checksums and a signed record of which source built them.
+
 ## 0.3.1
 
 - `protect --percent` now takes effect on files already protected.

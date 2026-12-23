@@ -111,10 +111,17 @@ not signed with a paid certificate, so your computer may warn you the first time
 2. Optionally press **Make repair data**, while everything is healthy.
 3. If something is damaged, press **Repair**, with your backup chosen if you have one.
 
-**With Python 3.10 or newer**, from a copy of this repository:
+To check that a download was built from this source and not altered, with the
+[GitHub CLI](https://cli.github.com/):
 
 ```sh
-pip install '.[photos]'
+gh attestation verify stillhere-linux.tar.gz --repo NavjotSingh-ca/stillhere
+```
+
+**With Python 3.10 or newer** and [pipx](https://pipx.pypa.io/):
+
+```sh
+pipx install 'stillhere[photos] @ git+https://github.com/NavjotSingh-ca/stillhere'
 stillhere window                  # the window above
 stillhere check FOLDER            # run it before every backup
 stillhere verify FOLDER BACKUP    # is the backup complete and exact?

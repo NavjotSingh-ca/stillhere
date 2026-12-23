@@ -75,7 +75,7 @@ def run_check(args):
     if percent and not args.dry_run and not report.unsaved:
         made, _, _ = protect(args.folder, percent, progress, upkeep=False)
         if made:
-            print(f"Made repair data for {made} new or changed files.")
+            print(f"Made repair data for {made} files that were new, changed or had spoiled data.")
     if report.bad:
         print(args.how_to_fix)
         return 1
