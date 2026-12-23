@@ -159,8 +159,8 @@ repaired; that takes its name, or `--damaged-too` (the window asks a second time
   format shows it.
 - Without a backup it can only repair what you protected, and only so much of
   each file. A file with bytes inserted or removed in the middle needs a backup.
-- Making repair data takes time and memory: a 1 GB file took 24 seconds and
-  222 MB on the development machine.
+- Making repair data takes time: a 1 GB file took about 20 seconds and a 5 GB
+  file about 100 on the development machine, using under 300 MB of memory.
 - It cannot tell whether your
   backup is on a different disk. Keep it on one.
 - Files that a cloud service keeps "online only" are downloaded when checked.

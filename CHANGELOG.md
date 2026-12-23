@@ -1,5 +1,14 @@
 # Changes
 
+## 0.3.1
+
+- `protect --percent` now takes effect on files already protected.
+- `protect` makes spoiled repair data again.
+- Very large files no longer need memory in proportion to their size.
+- The automatic step after `check` only adds repair data, and `protect` keeps
+  what the previous record still needs.
+- A full disk is named as the reason when repair data cannot be written.
+
 ## 0.3.0
 
 - `protect` makes repair data, so damaged spots can be fixed without a backup.

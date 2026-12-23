@@ -73,7 +73,7 @@ def run_check(args):
         print("This was the first look. Run it again later to catch changes.")
     percent = protection(args.folder)
     if percent and not args.dry_run and not report.unsaved:
-        made, _, _ = protect(args.folder, percent, progress)
+        made, _, _ = protect(args.folder, percent, progress, upkeep=False)
         if made:
             print(f"Made repair data for {made} new or changed files.")
     if report.bad:
@@ -90,7 +90,7 @@ def run_protect(args):
     made, had, failed = protect(args.folder, args.percent, progress)
     if progress and not args.progress:
         print("\r\033[K", end="", file=sys.stderr)
-    show("Not protected, because they are damaged, changed or gone", failed, sys.maxsize)
+    show("Not protected (damaged, changed, gone, or no room)", failed, sys.maxsize)
     print(f"Repair data made for {made} files; {had} already had it.")
     print("'check' will now protect new files by itself.")
     return 1 if failed else 0

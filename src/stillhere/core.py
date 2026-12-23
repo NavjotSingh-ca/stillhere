@@ -327,8 +327,12 @@ def verify(root, copy):
     return matching, different, missing, unrecorded
 
 
-def protect(root, percent=10, progress=None):
+def protect(root, percent=10, progress=None, upkeep=True):
     """Make repair data for every recorded file that is still as recorded.
+
+    With `upkeep`, data that is spoiled or of another strength is made again, and
+    data nothing refers to any more is removed. Without it (the automatic step
+    after a check) only what is missing is added and nothing is taken away.
 
     Returns (newly protected, already protected, names that could not be).
     """
@@ -343,23 +347,39 @@ def protect(root, percent=10, progress=None):
         if progress:
             progress(number)
         target = recovery.where(root, entry.sha256)
-        if not entry.size or target.exists():
+        if not entry.size or (
+            target.exists()
+            and (not upkeep or recovery.sound(target, entry.size, percent))
+        ):
             had += 1
             continue
         try:
-            done = recovery.make(root / name, target, entry.sha256, entry.size, percent)
-        except OSError:
-            done = False
-        if done:
-            made += 1
-        else:
-            failed.append(name)
-    # Data for files that are no longer recorded would only take up room.
+            if recovery.make(root / name, target, entry.sha256, entry.size, percent):
+                made += 1
+            else:
+                failed.append(name)
+        except OSError as error:  # a full disk, most likely
+            failed.append(f"{name} ({error.strerror})")
+        except MemoryError:
+            failed.append(f"{name} (not enough memory)")
+    if upkeep:
+        _drop_unused(root, record)
+    return made, had, failed
+
+
+def _drop_unused(root, record):
+    """Remove repair data that neither the record nor the one before it mentions."""
     wanted = {entry.sha256 for entry in record.values()}
+    try:
+        before = Path(root, RECORD + ".old").read_text(encoding="utf-8", errors="replace")
+        wanted |= set(SHA.findall(before))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return  # cannot tell what is still needed, so keep everything
     for old in (root / recovery.FOLDER).glob("*.rs"):
         if old.stem not in wanted:
             old.unlink()
-    return made, had, failed
 
 
 def protection(root):

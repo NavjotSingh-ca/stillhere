@@ -164,7 +164,15 @@ def test_check_protects_new_files_and_drops_stale_data(tmp_path):
     (root / "0.bin").unlink()
     main(["accept", str(root), "0.bin"])
     main(["check", str(root)])
-    assert len(list((root / recovery.FOLDER).glob("*.rs"))) == 1
+    # The automatic step only adds; tidying waits until 'protect' is asked for.
+    assert len(list((root / recovery.FOLDER).glob("*.rs"))) == 2
+    (root / "new.txt").write_text("hello again")
+    main(["check", str(root)])
+    (root / "new.txt").write_text("and once more")
+    main(["check", str(root)])
+    assert protect(root)[2] == []
+    # Kept: the current version and the one the record before this one still names.
+    assert len(list((root / recovery.FOLDER).glob("*.rs"))) == 2
     assert not check(root).new  # repair data is not counted as your files
 
 
@@ -202,3 +210,70 @@ def test_repair_data_survives_damage_to_its_own_index(tmp_path, where):
     smash(data, start, 2)
     smash(root / "0.bin", 100, 50)
     assert repair(root) == (["0.bin"], [])
+
+
+def only_data(root):
+    (found,) = (root / recovery.FOLDER).glob("*.rs")
+    return found
+
+
+def test_asking_for_more_strength_takes_effect(tmp_path):
+    root = make_folder(tmp_path, [50_000])
+    protect(root, percent=10)
+    before = only_data(root).stat().st_size
+    assert protect(root, percent=50) == (1, 0, [])
+    assert only_data(root).stat().st_size > before * 2
+    assert protect(root, percent=50) == (0, 1, [])
+
+
+def test_spoiled_repair_data_is_made_again(tmp_path):
+    root = make_folder(tmp_path, [50_000])
+    protect(root)
+    good = only_data(root).read_bytes()
+    smash(only_data(root), len(good) // 2, 100)
+    assert protect(root) == (1, 0, [])
+    assert only_data(root).read_bytes() == good
+
+
+def test_spoiled_data_is_not_thrown_away_for_a_damaged_file(tmp_path):
+    root = make_folder(tmp_path, [50_000])
+    protect(root)
+    smash(only_data(root), 3000, 100)
+    left = only_data(root).read_bytes()
+    smash(root / "0.bin", 40_000, 10)
+    assert protect(root) == (0, 0, ["0.bin"])
+    assert only_data(root).read_bytes() == left
+    assert repair(root) == (["0.bin"], [])
+
+
+@pytest.mark.parametrize("size", [1, 70_000, 2_000_000, 3_000_001])
+def test_reading_in_several_passes_gives_the_same_data(tmp_path, monkeypatch, size):
+    root = make_folder(tmp_path, [size])
+    protect(root)
+    in_one = only_data(root).read_bytes()
+    only_data(root).unlink()
+    monkeypatch.setattr(recovery, "MEMORY", 1)  # one group at a time
+    assert protect(root) == (1, 0, [])
+    assert only_data(root).read_bytes() == in_one
+
+
+def test_a_full_disk_is_named(tmp_path, monkeypatch):
+    root = make_folder(tmp_path, [1000])
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(recovery, "make", full)
+    assert protect(root)[2] == ["0.bin (No space left on device)"]
+
+
+def test_the_older_record_can_still_be_repaired_from(tmp_path):
+    root = make_folder(tmp_path, [20_000])
+    original = (root / "0.bin").read_bytes()
+    protect(root)
+    (root / "0.bin").write_bytes(original[:100])  # looks like an edit: the date changed
+    main(["check", str(root)])
+    protect(root)  # tidying must not remove what the older record names
+    shutil.copy(root / ".stillhere.tsv.old", root / ".stillhere.tsv")
+    (root / "0.bin").unlink()
+    assert len(list((root / recovery.FOLDER).glob("*.rs"))) == 2

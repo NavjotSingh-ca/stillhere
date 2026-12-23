@@ -15,13 +15,16 @@ hash of every block, which is how damaged blocks are found.
 import hashlib
 import json
 import os
+import shutil
 import struct
+import tempfile
 from pathlib import Path
 
 FOLDER = ".stillhere-recovery"
 MAGIC = b"stillhere-recovery 1\n"
 GROUP = 128  # most data blocks in one group; with parity, at most 256
 HASH = 16  # bytes of SHA-256 kept per block
+MEMORY = 256 << 20  # most parity held at once while making repair data
 
 
 def _tables():
@@ -81,20 +84,58 @@ def make(source, target, sha256, size, percent):
     Returns False, writing nothing, if it does not.
     """
     block, count, groups, parity = layout(size, percent)
-    sums = [[0] * parity for _ in range(groups)]
-    hashes, whole = [], hashlib.sha256()
-    with open(source, "rb") as f:
-        for i in range(count):
-            data = f.read(block)
-            whole.update(data)
-            data = data.ljust(block, b"\0")
-            hashes.append(_short(data))
-            group, place = i % groups, i // groups
-            for j in range(parity):
-                sums[group][j] ^= _number(data.translate(TIMES[_factor(j, place)]))
-        if f.read(1) or whole.hexdigest() != sha256:
-            return False
-    blocks = [s.to_bytes(block, "little") for group in sums for s in group]
+    # A huge file is read several times, a few groups each time, so that a long
+    # video does not need gigabytes of memory.
+    at_once = max(1, MEMORY // (parity * block))
+    hashes, parity_hashes, whole = [], [], hashlib.sha256()
+    target = Path(target)
+    target.parent.mkdir(exist_ok=True)
+    # Finished parity waits on disk, not in memory, until the header can be written.
+    with tempfile.TemporaryFile(dir=target.parent) as spool, open(source, "rb") as f:
+        for first in range(0, max(1, groups), at_once):
+            chosen = range(first, min(first + at_once, groups))
+            sums = {group: [0] * parity for group in chosen}
+            if first == 0:
+                wanted = range(count)  # the first time, every block is hashed
+            else:
+                wanted = (
+                    i for start in range(0, count, groups or 1)
+                    for i in range(start + chosen.start, min(start + chosen.stop, count))
+                )
+            for i in wanted:
+                f.seek(i * block)
+                data = f.read(block)
+                if first == 0:
+                    whole.update(data)
+                data = data.ljust(block, b"\0")
+                if first == 0:
+                    hashes.append(_short(data))
+                group, place = i % groups, i // groups
+                if group in sums:
+                    for j in range(parity):
+                        sums[group][j] ^= _number(data.translate(TIMES[_factor(j, place)]))
+            if first == 0:
+                f.seek(size)
+                if f.read(1) or whole.hexdigest() != sha256:
+                    return False
+            for group in chosen:
+                for total in sums[group]:
+                    finished = total.to_bytes(block, "little")
+                    parity_hashes.append(_short(finished))
+                    spool.write(finished)
+        # Later readings are only good if the file held still.
+        if at_once < groups:
+            f.seek(0)
+            again = hashlib.sha256()
+            while data := f.read(1 << 20):
+                again.update(data)
+            if again.hexdigest() != sha256:
+                return False
+        _write(target, sha256, size, block, parity, hashes, parity_hashes, spool)
+    return True
+
+
+def _write(target, sha256, size, block, parity, hashes, parity_hashes, spool):
     header = json.dumps(
         {
             "sha256": sha256,
@@ -102,31 +143,32 @@ def make(source, target, sha256, size, percent):
             "block": block,
             "parity": parity,
             "data_hashes": b"".join(hashes).hex(),
-            "parity_hashes": b"".join(map(_short, blocks)).hex(),
+            "parity_hashes": b"".join(parity_hashes).hex(),
         }
     ).encode()
     length = struct.pack("<I", len(header))
     sealed = header + hashlib.sha256(header).digest()
-    target = Path(target)
-    target.parent.mkdir(exist_ok=True)
     temp = target.with_suffix(".new")
     try:
         with open(temp, "wb") as out:
             out.write(MAGIC + length + sealed)
-            out.writelines(blocks)
+            spool.seek(0)
+            shutil.copyfileobj(spool, out, 1 << 20)
             out.write(sealed + length)
             out.flush()
             os.fsync(out.fileno())
         os.replace(temp, target)
     finally:
         temp.unlink(missing_ok=True)
-    return True
 
 
-def _header(f):
-    """Read whichever of the two headers is intact. Returns (header, parity start)."""
+def _header(f, ends=(False, True)):
+    """Read whichever of the two headers is intact. Returns (header, parity start).
+
+    `ends` says which to try: the one at the start (False), at the end (True).
+    """
     end = f.seek(0, os.SEEK_END)
-    for at_end in (False, True):
+    for at_end in ends:
         place = end - 4 if at_end else len(MAGIC)
         if place < 0:
             break
@@ -145,6 +187,26 @@ def _header(f):
         if hashlib.sha256(text).digest() == seal:
             return json.loads(text), len(MAGIC) + 4 + length + 32
     return None, 0
+
+
+def sound(recovery, size, percent):
+    """Is this repair data whole, and of the strength asked for?"""
+    block, _, groups, parity = layout(size, percent)
+    try:
+        with open(recovery, "rb") as f:
+            header, start = _header(f, ends=(False,))
+            spare, _ = _header(f, ends=(True,))
+            if not header or header != spare:
+                return False  # one of the two copies of the index is spoiled
+            if header["block"] != block or header["parity"] != parity:
+                return False
+            hashes = _split(header["parity_hashes"])
+            f.seek(start)
+            return len(hashes) == groups * parity and all(
+                _short(f.read(block)) == expected for expected in hashes
+            )
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def _split(text):
