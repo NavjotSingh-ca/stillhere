@@ -15,17 +15,22 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext
 
 from .cli import LEFT_DAMAGED, main
+from .core import protection
 
 WELCOME = """1. Choose the folder with your photos or documents.
 2. Press "Check". Do this before every backup.
 3. If something is damaged, choose your backup and press "Repair".
+
+No backup, or want a second safety net? Press "Make repair data" while your files
+are healthy. It takes about an eighth more room, and lets "Repair" fix damaged
+spots by itself. It is not a backup: it cannot help if the whole disk is lost.
 
 Checking never changes your files. Nothing is sent over the internet.
 """
 
 
 HOW_TO_FIX = """Do not copy this folder over your backup yet.
-To bring files back, choose your backup and press "Repair".
+To bring files back, press "Repair" (choose your backup first, if you have one).
 If you made these changes yourself, press "Those changes were on purpose"."""
 
 
@@ -71,6 +76,7 @@ class Window:
             ("Check", self.check),
             ("Is my backup complete?", self.verify),
             ("Repair", self.repair),
+            ("Make repair data", self.protect),
             ("Those changes were on purpose", self.accept),
         ]:
             button = tk.Button(bar, text=label, command=action)
@@ -125,7 +131,11 @@ class Window:
         self.start("verify", needs_backup=True)
 
     def repair(self):
-        self.start("repair", needs_backup=True)
+        folder = self.folder.get().strip()
+        self.start("repair", needs_backup=not (folder and protection(folder)))
+
+    def protect(self):
+        self.start("protect", needs_backup=False)
 
     def accept(self):
         if messagebox.askyesno(
@@ -154,7 +164,9 @@ class Window:
             return
         if command in ("check", "verify"):
             extra = ["--all"]
-        arguments = [command, *extra, "--", folder, *([backup] if needs_backup else [])]
+        # A backup is used by "repair" whenever one is chosen and can be reached.
+        use = needs_backup or (command == "repair" and backup and Path(backup).is_dir())
+        arguments = [command, *extra, "--", folder, *([backup] if use else [])]
         self.remember(folder, backup)
         for button in self.buttons:
             button.configure(state="disabled")

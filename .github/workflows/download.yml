@@ -4,7 +4,7 @@
 name: download
 on:
   push:
-    branches: [main]
+    branches: [main, repair-data]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:

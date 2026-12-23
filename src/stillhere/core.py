@@ -6,26 +6,30 @@ one line per file, "sha256  size  mtime_ns  path", tab separated.
 
 import hashlib
 import os
+import re
 import shutil
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import recovery
 from .formats import KEEPSAKES, problem
 
 RECORD = ".stillhere.tsv"
 ASIDE = ".stillhere-damaged"
+WORK = ".stillhere-work"  # where a file is put together before it is trusted
 # Files that operating systems rewrite on their own. Nobody keeps them on purpose.
 SKIP_FILES = {".ds_store", "thumbs.db", "desktop.ini", ".localized"}
 SKIP_FOLDERS = {
-    ASIDE, "$RECYCLE.BIN", "System Volume Information", ".Trashes", ".Spotlight-V100",
-    ".fseventsd", ".TemporaryItems", "lost+found",
+    ASIDE, WORK, recovery.FOLDER, "$RECYCLE.BIN", "System Volume Information", ".Trashes",
+    ".Spotlight-V100", ".fseventsd", ".TemporaryItems", "lost+found",
 }
 PART = ".stillhere-part"
 HEADER = "# stillhere 1: sha256, size in bytes, modified (ns since 1970), path\n"
 
 
 END = "# end "
+SHA = re.compile("[0-9a-f]{64}")
 
 
 def _seal(body):
@@ -116,7 +120,7 @@ def load(root):
         try:
             sha, size, mtime, name = line.split("\t", 3)
             name = _unescape(name)
-            if name.startswith("/") or ".." in name.split("/"):
+            if name.startswith("/") or ".." in name.split("/") or not SHA.fullmatch(sha):
                 raise ValueError  # a record must not point outside its folder
             record[name] = Entry(sha, int(size), int(mtime))
         except ValueError:
@@ -323,6 +327,57 @@ def verify(root, copy):
     return matching, different, missing, unrecorded
 
 
+def protect(root, percent=10, progress=None):
+    """Make repair data for every recorded file that is still as recorded.
+
+    Returns (newly protected, already protected, names that could not be).
+    """
+    root = Path(root)
+    record = load(root)
+    if not record:
+        raise RecordError(f"{root} has no record yet; run 'stillhere check' on it first")
+    (root / recovery.FOLDER).mkdir(exist_ok=True)
+    (root / recovery.FOLDER / "percent").write_text(f"{percent}\n", encoding="ascii")
+    made, had, failed = 0, 0, []
+    for number, (name, entry) in enumerate(sorted(record.items()), 1):
+        if progress:
+            progress(number)
+        target = recovery.where(root, entry.sha256)
+        if not entry.size or target.exists():
+            had += 1
+            continue
+        try:
+            done = recovery.make(root / name, target, entry.sha256, entry.size, percent)
+        except OSError:
+            done = False
+        if done:
+            made += 1
+        else:
+            failed.append(name)
+    # Data for files that are no longer recorded would only take up room.
+    wanted = {entry.sha256 for entry in record.values()}
+    for old in (root / recovery.FOLDER).glob("*.rs"):
+        if old.stem not in wanted:
+            old.unlink()
+    return made, had, failed
+
+
+def protection(root):
+    """The percentage this folder is protected with, or None if it is not."""
+    try:
+        text = Path(root, recovery.FOLDER, "percent").read_text(encoding="ascii")
+        return min(100, max(1, int(text)))
+    except (OSError, ValueError):
+        return None
+
+
+def checksums(root):
+    """The record in the form that `sha256sum -c` reads, for use without stillhere."""
+    for name, entry in sorted(load(root).items()):
+        safe = name.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+        yield f"{chr(92) if safe != name else ''}{entry.sha256}  {safe}"
+
+
 def _move_aside(root, name):
     """Move whatever is at `name` into the folder for damaged files, over nothing."""
     number = 1
@@ -362,19 +417,34 @@ def _put_back(root, name, source, want):
     return True
 
 
-def repair(root, copy, include_changed=False):
-    """Restore damaged and missing files from `copy`, only when the copy's bytes
-    match the record exactly. Damaged files are moved aside, never deleted.
+def repair(root, copies=(), include_changed=False):
+    """Restore damaged and missing files, only ever to exactly the recorded bytes.
+
+    An exact copy in any of `copies` is used first. Failing that, the file is put
+    together from repair data (see `protect`) and the good parts of what is left,
+    or by majority between three damaged versions. Damaged files are moved aside,
+    never deleted.
 
     Returns (restored, not_restored).
     """
-    root, copy = Path(root), Path(copy)
-    _refuse_self(root, copy)
+    root = Path(root)
+    if copies is None:
+        copies = ()
+    elif isinstance(copies, (str, os.PathLike)):
+        copies = (copies,)
+    copies = [Path(c) for c in copies]
+    for copy in copies:
+        _refuse_self(root, copy)
     record = load(root)
     if not record:
         raise RecordError(f"{root} has no record yet; run 'stillhere check' on it first")
+    if not copies and protection(root) is None:
+        raise RecordError(
+            "there is nothing to repair from. Choose a backup. (Repair data can be "
+            "made with 'protect', but only while files are still healthy)"
+        )
     report = check(root, write=False)
-    by_hash = None
+    by_hash = {}
     restored, failed = [], []
 
     # A file the disk can no longer read is the most important one to bring back.
@@ -386,25 +456,49 @@ def repair(root, copy, include_changed=False):
         if want is None:
             failed.append(name)
             continue
-        source = copy / name
-        if not _holds(source, want.sha256):
-            if by_hash is None:
-                by_hash = {}
-                for other in walk(copy, lambda error: None):
-                    try:
-                        size = (copy / other).stat().st_size
-                    except OSError:  # the copy has bad spots of its own
-                        continue
-                    by_hash.setdefault(size, []).append(copy / other)
-            source = next(
-                (p for p in by_hash.get(want.size, []) if _holds(p, want.sha256)), None
-            )
-        if source is None:
-            failed.append(name)
-            continue
         try:
-            done = _put_back(root, name, source, want)
+            source = _find_copy(copies, name, want, by_hash)
+            if source is None:
+                source = _reconstruct(root, copies, name, want)
+            done = source is not None and _put_back(root, name, source, want)
         except OSError:  # one file that cannot be written must not stop the rest
             done = False
+        finally:
+            shutil.rmtree(root / WORK, ignore_errors=True)
         (restored if done else failed).append(name)
     return restored, failed
+
+
+def _find_copy(copies, name, want, by_hash):
+    """A file in one of the copies holding exactly the recorded bytes, or None."""
+    for copy in copies:
+        if _holds(copy / name, want.sha256):
+            return copy / name
+    if not by_hash:  # it may have another name there: list the copies once
+        by_hash[None] = []
+        for copy in copies:
+            for other in walk(copy, lambda error: None):
+                try:
+                    size = (copy / other).stat().st_size
+                except OSError:  # the copy has bad spots of its own
+                    continue
+                by_hash.setdefault(size, []).append(copy / other)
+    return next((p for p in by_hash.get(want.size, []) if _holds(p, want.sha256)), None)
+
+
+def _reconstruct(root, copies, name, want):
+    """Build the recorded bytes out of damaged pieces. Returns a path, or None."""
+    sources = [p for p in [root / name, *(c / name for c in copies)] if p.is_file()]
+    data = recovery.where(root, want.sha256)
+    # The copies may carry repair data too, in case ours is what broke.
+    datas = [p for p in [data, *(recovery.where(c, want.sha256) for c in copies)] if p.is_file()]
+    if not datas and len(sources) < 3:
+        return None
+    (root / WORK).mkdir(exist_ok=True)
+    built = root / WORK / "rebuilt"
+    for data in datas:
+        if recovery.rebuild(data, sources, built, want.sha256, want.size):
+            return built
+    if recovery.vote(sources, built, want.sha256, want.size):
+        return built
+    return None

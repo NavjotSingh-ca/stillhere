@@ -1,5 +1,13 @@
 # Changes
 
+## 0.3.0
+
+- `protect` makes repair data, so damaged spots can be fixed without a backup.
+- `repair` accepts several backups, combines the good parts of damaged copies,
+  and no longer needs a backup for protected folders.
+- `export` writes the fingerprints in the form `sha256sum -c` reads.
+- The window has a "Make repair data" button.
+
 ## 0.2.0
 
 - "Accept everything" no longer accepts damaged files that could still be

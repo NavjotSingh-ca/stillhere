@@ -99,3 +99,27 @@ def test_the_window_asks_twice_before_giving_up_on_damage(tmp_path, monkeypatch)
     finally:
         root.destroy()
     assert "DAMAGED" in run(["check", "--", str(folder)])
+
+
+@needs_screen
+def test_protect_then_repair_with_no_backup(tmp_path):
+    folder = tmp_path / "files"
+    folder.mkdir()
+    (folder / "a.txt").write_text("hello " * 100)
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(str(error))
+    try:
+        window = Window(root, memory=tmp_path / "memory.json")
+        window.folder.set(str(folder))
+        window.repair()
+        assert "Choose your backup first" in window.output.get("1.0", "end")
+        window.protect()
+        assert "Repair data made for 1" in finish(root, window)
+        (folder / "a.txt").write_text("")
+        window.repair()
+        assert "Restored" in finish(root, window)
+    finally:
+        root.destroy()
+    assert (folder / "a.txt").read_text() == "hello " * 100

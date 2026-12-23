@@ -3,7 +3,18 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .core import RECORD, RecordError, accept, check, load, repair, verify
+from .core import (
+    RECORD,
+    RecordError,
+    accept,
+    check,
+    checksums,
+    load,
+    protect,
+    protection,
+    repair,
+    verify,
+)
 from .formats import can_decode_pictures
 
 HOW_TO_ACCEPT_DAMAGED = (
@@ -60,11 +71,35 @@ def run_check(args):
         print("Changes made after today will not be noticed.")
     elif first and not args.dry_run:
         print("This was the first look. Run it again later to catch changes.")
+    percent = protection(args.folder)
+    if percent and not args.dry_run and not report.unsaved:
+        made, _, _ = protect(args.folder, percent, progress)
+        if made:
+            print(f"Made repair data for {made} new or changed files.")
     if report.bad:
         print(args.how_to_fix)
         return 1
     print("Nothing damaged or missing was found.")
     return 2 if report.unsaved else 0
+
+
+def run_protect(args):
+    progress = args.progress or counter()
+    if not load(args.folder):
+        check(args.folder, progress=progress)  # the first look comes first
+    made, had, failed = protect(args.folder, args.percent, progress)
+    if progress and not args.progress:
+        print("\r\033[K", end="", file=sys.stderr)
+    show("Not protected, because they are damaged, changed or gone", failed, sys.maxsize)
+    print(f"Repair data made for {made} files; {had} already had it.")
+    print("'check' will now protect new files by itself.")
+    return 1 if failed else 0
+
+
+def run_export(args):
+    for line in checksums(args.folder):
+        print(line)
+    return 0
 
 
 def run_repair(args):
@@ -145,7 +180,9 @@ def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None):
 
     r = sub.add_parser("repair", help="restore damaged or missing files from a copy")
     r.add_argument("folder")
-    r.add_argument("copy")
+    r.add_argument(
+        "copy", nargs="*", help="one or more backups; none if the folder is protected"
+    )
     r.add_argument("--changed", action="store_true", help="also restore changed photos and video")
     r.set_defaults(run=run_repair)
 
@@ -164,6 +201,18 @@ def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None):
     )
     a.set_defaults(run=run_accept)
 
+    p = sub.add_parser("protect", help="make repair data, to fix damage without a backup")
+    p.add_argument("folder")
+    p.add_argument(
+        "--percent", type=int, choices=range(1, 101), default=10, metavar="1-100",
+        help="how much can be lost, roughly (default 10; takes that much more room)",
+    )
+    p.set_defaults(run=run_protect)
+
+    e = sub.add_parser("export", help="print the fingerprints for use with sha256sum -c")
+    e.add_argument("folder")
+    e.set_defaults(run=run_export)
+
     w = sub.add_parser("window", help="open a window with buttons")
     w.set_defaults(run=run_window)
 
@@ -174,9 +223,10 @@ def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None):
     )
     args.progress = progress
     for name in ("folder", "copy"):
-        value = getattr(args, name, None)
-        if value is not None and not Path(value).is_dir():
-            parser.error(f"{value} is not a folder")
+        given = getattr(args, name, None)
+        for value in given if isinstance(given, list) else [given]:
+            if value is not None and not Path(value).is_dir():
+                parser.error(f"{value} is not a folder")
     # File names need not be valid text; printing them must not crash.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")

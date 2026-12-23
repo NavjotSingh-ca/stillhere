@@ -27,6 +27,15 @@ def main(program):
         broken.write_bytes(picture.read_bytes()[:200])
         assert check() == 1, "a cut-off picture was not noticed"
 
+    with tempfile.TemporaryDirectory() as folder:
+        video = Path(folder, "a.bin")
+        video.write_bytes(bytes(range(256)) * 400)
+        for command in ("check", "protect"):
+            assert subprocess.run([program, command, folder], timeout=120).returncode == 0
+        video.write_bytes(b"ruined" + video.read_bytes()[6:])
+        assert subprocess.run([program, "repair", folder], timeout=120).returncode == 0
+        assert video.read_bytes() == bytes(range(256)) * 400, "repair did not restore"
+
     # The window must open and stay open.
     window = subprocess.Popen([program])
     time.sleep(15)

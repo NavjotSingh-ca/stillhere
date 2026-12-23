@@ -12,6 +12,9 @@ uv run pytest -q
 uv run ruff check .
 ```
 
+The layout of the repair data is described at the top of
+`src/stillhere/recovery.py`.
+
 Two rules:
 
 1. Never delete or overwrite someone's file without keeping it.
