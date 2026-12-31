@@ -53,7 +53,7 @@ keeps a fingerprint of every file, and that changes when any bit does.
 - A photo app that writes tags into your pictures makes them show as changed. An Apple
   Photos library has not been tried.
 - PDF, video, HEIC and sound files are only checked for a wrong start or a missing end at
-  the first look. After that, any change is noticed.
+  the first look. After that, the fingerprint shows silent damage to them too.
 
 It is new, and has not yet been used on many people's libraries. Keep your backups.
 
