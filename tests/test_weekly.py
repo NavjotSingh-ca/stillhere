@@ -65,6 +65,19 @@ def test_it_speaks_up_every_week_until_it_is_dealt_with(folder):
     assert look(14)[0] == "trouble"
 
 
+def test_two_folders_in_trouble_are_shown_one_a_day(folder, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "a.txt").write_text("hello " * 50)
+    check(other)
+    weekly.remember(weekly=[str(folder), str(other)])
+    ruin(folder)
+    ruin(other)
+    assert [found[0] for found in look(7)[1]] == [str(folder)]
+    assert [found[0] for found in look(8)[1]] == [str(other)]
+    assert look(9)[1] == []
+
+
 def test_if_nobody_could_be_told_it_tries_again_the_next_day(folder):
     ruin(folder)
 

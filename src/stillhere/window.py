@@ -6,7 +6,6 @@ so that the window stays alive, and asks before anything that cannot be taken ba
 
 import contextlib
 import ctypes
-import gc
 import queue
 import subprocess
 import sys
@@ -79,6 +78,8 @@ class Window:
         self.again = None
         self.after_backup = "repair"
         self.rows = []
+        # Windows does not let a file be replaced while a preview is still reading it.
+        self.reading = threading.Lock()
         self.shown = 0  # counts previews, so that a late one is not put in the wrong place
         self.pictures = []  # Tk forgets a picture that nobody holds
         self.story = None
@@ -91,7 +92,7 @@ class Window:
         wide = min(self.px(940), root.winfo_screenwidth() - 40)
         high = min(self.px(620), root.winfo_screenheight() - 100)
         root.geometry(f"{wide}x{high}")
-        root.minsize(min(self.px(720), wide), min(self.px(520), high))
+        root.minsize(min(self.px(760), wide), min(self.px(600), high))
         self._styles()
         root.columnconfigure(0, weight=1)
         root.rowconfigure(2, weight=1)
@@ -269,7 +270,7 @@ class Window:
         side = tk.Frame(self.listing, background=CARD, highlightthickness=1,
                         highlightbackground=LINE)
         side.grid(row=0, column=2, sticky="nsew", padx=(px(12), 0))
-        self.box = (px(200), px(150))
+        self.box = (px(200), px(140))
         self.views = []
         for column, title in enumerate(("Now", "In your backup")):
             self._label(side, title, "bold").grid(
@@ -569,10 +570,14 @@ class Window:
                 return left, (None, "Not at the same place")
             return left, (small(there, *size), "It is there, but\ncannot be shown")
 
-        self._aside(work, lambda found: self._put_pictures(turn, found))
+        def when_free():
+            with self.reading:
+                return work() if turn == self.shown else None
+
+        self._aside(when_free, lambda found: self._put_pictures(turn, found))
 
     def _put_pictures(self, turn, found):
-        if turn != self.shown:
+        if turn != self.shown or not found:
             return  # another file was chosen meanwhile
         for view, (picture, words) in zip(self.views, found, strict=True):
             view.delete("all")
@@ -630,7 +635,8 @@ class Window:
                     if not mine:
                         return story.trouble("stillhere is already checking, perhaps the weekly "
                                              "check. Try again in a while.")
-                    return work()
+                    with self.reading:
+                        return work()
             except Stopped:
                 return story.stopped()
             except DamagedRecord:
@@ -701,7 +707,3 @@ def open_window(found=None):
         window.show_found(*found)
         root.lift()
     root.mainloop()
-    # The weekly check may open another window after this one. What is left of this one
-    # must be cleared up here: Tk stands still if a working thread does it.
-    del window, root
-    gc.collect()

@@ -17,23 +17,29 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.fixture
-def root():
+@pytest.fixture(scope="module")
+def screen():
+    """Starting Tk again and again in one program makes it crash on macOS."""
     try:
-        root = tk.Tk()
+        screen = tk.Tk()
     except tk.TclError as error:
         pytest.skip(str(error))
-    yield root
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass  # the test closed it
-    del root
-    gc.collect()  # as open_window does
+    screen.withdraw()
+    yield screen
+    screen.destroy()
 
 
 @pytest.fixture
-def window(root, tmp_path, monkeypatch):
+def root(screen):
+    root = tk.Toplevel(screen)
+    yield root
+    root.destroy()
+    del root
+    gc.collect()  # here, and not by chance in a working thread, which Tk does not allow
+
+
+@pytest.fixture
+def window(screen, root, tmp_path, monkeypatch):
     # A question nobody expected must fail the test, not wait for an answer.
     for module, name in (("messagebox", "askyesno"), ("messagebox", "showinfo"),
                          ("filedialog", "askdirectory")):
@@ -42,13 +48,12 @@ def window(root, tmp_path, monkeypatch):
 
         monkeypatch.setattr(f"tkinter.{module}.{name}", unexpected)
     # Tk only prints what goes wrong in a callback.
-    monkeypatch.setattr(root, "report_callback_exception", lambda *a: trouble.append(a))
+    monkeypatch.setattr(screen, "report_callback_exception", lambda *a: trouble.append(a))
     trouble = []
     window = Window(root, memory=tmp_path / "memory.json")
     root.update()
     yield window
     assert not trouble
-    window.__dict__.clear()
 
 
 @pytest.fixture
@@ -313,12 +318,7 @@ def test_closing_waits_until_files_are_back(window, folder, backup):
     window.close()
     until(window, lambda: (folder / "a.txt").read_bytes() == (backup / "a.txt").read_bytes()
           if (folder / "a.txt").exists() else False)
-    end = time.time() + 20
-    with pytest.raises(tk.TclError):
-        while time.time() < end:
-            window.root.update()
-            window.root.winfo_exists()
-            time.sleep(0.01)
+    until(window, lambda: not window.root.winfo_exists())
 
 
 def test_a_name_that_is_not_text(window, tmp_path):

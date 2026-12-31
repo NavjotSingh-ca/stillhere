@@ -226,7 +226,8 @@ def repaired(restored, failed, rows, backup=False):
     some = f"{called(restored)} {is_are(len(restored))} back, but " if restored else ""
     count = len(failed)
     head = f"{some}{called(failed)} could not be brought back"
-    text = ("The backup you chose has no good copy. Do you have an older one, or another disk?"
+    text = ("No good copy was found in the backup you chose, or another program has the file "
+            "open. Do you have an older backup, or another disk?"
             if backup else
             "The damage is too large for the repair data. Connect your backup and try again.")
     return Story(BAD, head[0].upper() + head[1:], text,

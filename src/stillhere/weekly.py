@@ -124,7 +124,10 @@ def run(show, memory=None, now=None):
         done[folder], report = _look(folder, memory, time.time() if now is None else now)
         if done[folder] in ("trouble", "away"):
             wrong.append((folder, report))
-    for folder, report in wrong:
+    for folder, _ in wrong[1:]:
+        _note("checked", folder, memory, 0)  # one window a day is enough
+    if wrong:
+        folder, report = wrong[0]
         try:
             show(folder, report)
         except Exception:

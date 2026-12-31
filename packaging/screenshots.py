@@ -54,7 +54,7 @@ def main(out):
     root.report_callback_exception = lambda kind, error, trace: sys.exit(repr(error))
     window = Window(root, memory=place / "memory.json")
 
-    root.geometry("880x560+40+20")
+    root.geometry("880x620+40+10")
 
     def shoot(name):
         end = time.time() + 1.5
