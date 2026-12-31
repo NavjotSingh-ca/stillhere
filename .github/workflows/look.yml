@@ -24,7 +24,7 @@ jobs:
           import base64, io, pathlib
           from PIL import Image
           for p in sorted(pathlib.Path("shots").glob("*.png")):
-              out = io.BytesIO(); Image.open(p).save(out, "WEBP", quality=60)
+              out = io.BytesIO(); Image.open(p).save(out, "WEBP", lossless=True)
               text = base64.b64encode(out.getvalue()).decode()
               for i in range(0, len(text), 4000):
                   print("SHOT", p.stem, i // 4000, text[i:i + 4000])

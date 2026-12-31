@@ -1,5 +1,14 @@
 # Changes
 
+## 0.4.0
+
+- A new window. It says in one line whether your files are fine, shows a damaged photo
+  next to the good one in your backup, and has one button for what to do next.
+- It can check a folder once a week by itself (`stillhere weekly` in the terminal). It is
+  silent if all is well, and opens the window if not.
+- You can bring back, or keep, one file at a time, and stop any work that is going on.
+- "Is my backup complete?" and repairs show how far they are.
+
 ## 0.3.3
 
 - If the program's own record is damaged, the window now offers to carry on with

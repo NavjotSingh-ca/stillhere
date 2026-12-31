@@ -44,7 +44,9 @@ def main(out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     place = Path(tempfile.mkdtemp())
-    folder, backup = place / "Photos", place / "USB disk" / "Photos"
+    folder, backup = Path.home() / "Photos", Path.home() / "USB disk" / "Photos"
+    if folder.exists() or backup.parent.exists():
+        sys.exit("This makes folders called Photos and USB disk, and you have one already.")
     for number in range(24):
         path = folder / f"20{18 + number % 6}" / f"IMG_{4100 + number * 7}.jpg"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -88,7 +90,8 @@ def main(out):
     window.main.invoke()
     shoot("5-repaired")
     root.destroy()
-    shutil.rmtree(place)
+    for made in (place, folder, backup.parent):
+        shutil.rmtree(made)
 
 
 if __name__ == "__main__":

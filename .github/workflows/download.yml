@@ -41,6 +41,7 @@ jobs:
           python packaging/smoke_weekly.py dist/stillhere.app/Contents/MacOS/stillhere
       - name: Try it (Windows)
         if: runner.os == 'Windows'
+        shell: bash
         run: |
           python packaging/smoke.py dist/stillhere.exe
           python packaging/smoke_weekly.py dist/stillhere.exe

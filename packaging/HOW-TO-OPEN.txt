@@ -1,6 +1,8 @@
 stillhere: find out your files are damaged while you still have a good copy.
 
-Open the program. Choose your folder. Press "Check".
+Open the program, choose your folder and press "Look now".
+To have it checked every week by itself, first move the program to where it will stay
+(on a Mac: the Applications folder).
 
 This program is not signed with a paid certificate, so your computer may warn
 you the first time:
