@@ -410,7 +410,7 @@ def test_an_earlier_version_can_be_brought_back(root, copy):
 def test_names_that_differ_only_in_capitals(root, tmp_path, monkeypatch):
     (root / "A.txt").write_text("another")
     assert not backup(root, tmp_path / "b").failed  # this disk can tell them apart
-    monkeypatch.setattr(module, "_same_names", lambda copy, good: ["a.txt"])
+    monkeypatch.setattr(module, "_lands_on", lambda copy, first, second: True)
     done = backup(root, tmp_path / "c")
     assert "capitals" in done.failed["a.txt"] and (tmp_path / "c" / "A.txt").exists()
 
@@ -422,3 +422,26 @@ def test_odd_dates_do_not_stop_a_backup(root, tmp_path, monkeypatch):
     monkeypatch.setattr(os, "utime", refuse)
     assert len(backup(root, tmp_path / "b").copied) == 4
     assert backup(root, tmp_path / "b").same == 4
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not make such names")
+def test_a_disk_that_changes_names(tmp_path, monkeypatch):
+    """As FAT does with a dot at the end, and macOS with accents."""
+    root, copy = tmp_path / "Photos", tmp_path / "b"
+    root.mkdir()
+    names = ["caf\u00e9.txt", "the end."]
+    for name in names:
+        (root / name).write_text(name)
+    backup(root, copy)
+    (copy / names[0]).rename(copy / "cafe\u0301.txt")
+    (copy / names[1]).rename(copy / "the end")
+    core.save(copy, {})
+    read = []
+    real = module.digest
+    monkeypatch.setattr(module, "digest", lambda path: read.append(path) or real(path))
+    for _ in range(3):
+        done = backup(root, copy)
+        assert (done.same, done.copied, done.moved) == (2, [], [])
+        report = check(copy)
+        assert not (report.bad or report.new or report.moved) and report.unchanged == 2
+    assert len(read) == 2  # only the first time, when the list was empty

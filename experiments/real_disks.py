@@ -17,7 +17,7 @@ import traceback
 from pathlib import Path
 
 from stillhere import backup as module
-from stillhere.backup import Gone, NoRoom, backup, place
+from stillhere.backup import Gone, NoRoom, _plain, backup, place
 from stillhere.core import PART, check, digest, repair, walk
 
 SUMMER = "\u00e9t\u00e9/\u0a2b\u0a4b\u0a1f\u0a4b.txt"  # accents, and Punjabi for "photo"
@@ -71,11 +71,17 @@ def everyday(disk, home):
         print("  not possible here:", ascii(name), "-", why)
     assert set(done.failed) <= set(ODD), done.failed
     ours, theirs = files(root), files(copy)
-    assert theirs == {n: h for n, h in ours.items() if n not in done.failed}
+    wanted = {n: h for n, h in ours.items() if n not in done.failed}
+    differ = {_plain(n) for n in wanted.keys() ^ theirs.keys()}
+    print("  named in another way there:", sorted(map(ascii, differ)))
+    assert {_plain(n): h for n, h in theirs.items()} == {_plain(n): h for n, h in wanted.items()}
     again = backup(root, place(root, disk))
     assert not (again.copied or again.updated or again.healed or again.moved), again
     assert set(again.failed) == set(done.failed)
-    assert not check(copy).bad
+    for _ in range(2):  # the backup as a folder of its own, in turns with new backups
+        report = check(copy)
+        assert not (report.bad or report.moved or report.new), report
+        assert not backup(root, copy).copied
     full = backup(root, copy, thorough=True)
     assert not (full.copied or full.updated or full.healed), full
 

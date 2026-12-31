@@ -21,6 +21,7 @@ from .core import (
     BACKUP_OF,
     OLD,
     PART,
+    WORK,
     Entry,
     RecordError,
     Report,
@@ -174,7 +175,11 @@ def backup(root, copy, thorough=False, progress=None, report=None):
     done = Backup(report, left_out=sorted(kept_out))
     good = {n: e for n, e in record.items() if n not in kept_out and n not in set(report.online)}
     known = dict(theirs)
-    spelled = _spellings(copy) if any(not n.isascii() for n in good) else {}
+    # An accented name can be stored in two ways, some disks drop a dot at the end, and the
+    # disk decides. So the backup's files are found by a plain form of their names.
+    odd = any(not n.isascii() or _plain(n) != n for n in good)
+    spelled = _spellings(copy) if odd else {}
+    noted = {_plain(n): e for n, e in theirs.items()}
     for name in _same_names(copy, good):
         del good[name]
         done.failed[name] = "this disk cannot hold it next to a file that has the same name " \
@@ -186,7 +191,7 @@ def backup(root, copy, thorough=False, progress=None, report=None):
             if progress:
                 progress(number)
             there = _find(copy, name, spelled)
-            state = _state(there, want, theirs.get(name), thorough)
+            state = _state(there, want, noted.get(_plain(name)), thorough)
             if state == "same":
                 done.same += 1
                 _note(known, copy, name, there, want)
@@ -214,12 +219,13 @@ def backup(root, copy, thorough=False, progress=None, report=None):
                 done.failed[name] = _why(error, good[name].size)
                 continue
             {"new": done.copied, "old": done.updated, "bad": done.healed}[state].append(name)
-        for name in done.left_out:
+        theirs_too = {_plain(n) for n in known}
+        for name in [n for n in done.left_out if _plain(n) not in theirs_too]:
             _copy_as_is(root, copy, name, known, done)
     finally:  # also when stopped: what is there is there
         try:
             _still_there(copy, disk)
-            save(copy, known)
+            save(copy, _as_listed(copy, known) if odd else known)
             note = f"stillhere keeps a backup of this folder here:\n{_whose(root)}\n"
             (copy / BACKUP_OF).write_text(note, encoding="utf-8")
         except (OSError, Gone) as error:
@@ -249,28 +255,36 @@ def _why(error, size):
 
 
 def _same_names(copy, good):
-    """Names that would land on one another on a disk that ignores capitals."""
+    """Names that would land on one another: many disks ignore capitals, for example."""
     seen, twice = {}, []
     for name in sorted(good):
-        plain = unicodedata.normalize("NFC", name).casefold()
-        if plain in seen:
+        first = seen.setdefault(_plain(name).casefold(), name)
+        if first != name and _lands_on(copy, first, name):
             twice.append(name)
-        seen.setdefault(plain, name)
-    if not twice:
-        return []
-    probe = copy / f"Probe{PART}"
+    return twice
+
+
+def _lands_on(copy, first, second):
+    probe = copy / WORK
     try:
-        probe.touch()
-        return twice if (copy / f"pROBE{PART}").exists() else []
+        for one, other in zip(first.split("/"), second.split("/"), strict=False):
+            if one != other:
+                probe.mkdir(exist_ok=True)
+                (probe / one).touch()
+                same = (probe / other).exists()
+                (probe / one).unlink()
+                if not same:
+                    return False
+        return True
     except OSError:
-        return []
+        return False
     finally:
-        probe.unlink(missing_ok=True)
+        shutil.rmtree(probe, ignore_errors=True)
 
 
 def _copy_as_is(root, copy, name, known, done):
     """A damaged photo is better than none, but only where the backup has nothing at all."""
-    if name in known or os.path.lexists(copy / name) or not (root / name).is_file():
+    if os.path.lexists(copy / name) or not (root / name).is_file():
         return
     try:
         stat = (root / name).stat()
@@ -290,15 +304,25 @@ def _size(count):
     return f"{count:.1f} GB"
 
 
+def _plain(name):
+    name = unicodedata.normalize("NFC", name)
+    return "/".join(part.rstrip(". ") or part for part in name.split("/"))
+
+
 def _spellings(copy):
-    """An accented name can be stored in two ways, and disks differ in which they use."""
-    return {unicodedata.normalize("NFC", n): n for n in walk(copy, lambda error: None)}
+    return {_plain(n): n for n in walk(copy, lambda error: None)}
+
+
+def _as_listed(copy, known):
+    """The backup's own list, with the names as its disk gives them."""
+    spelled = _spellings(copy)
+    return {spelled.get(_plain(name), name): entry for name, entry in known.items()}
 
 
 def _find(copy, name, spelled):
     if (copy / name).is_file():
         return copy / name
-    other = spelled.get(unicodedata.normalize("NFC", name))
+    other = spelled.get(_plain(name))
     return copy / other if other else copy / name
 
 
@@ -330,9 +354,9 @@ def _note(known, copy, name, there, want):
 
 def _follow_moves(copy, good, theirs, known, todo, done, still_wanted):
     """What was moved or renamed here is moved there, instead of being copied again."""
-    gone = {}
+    gone, here = {}, {_plain(n) for n in (*good, *still_wanted)}
     for name, entry in theirs.items():
-        if name not in good and name not in still_wanted:
+        if _plain(name) not in here:
             gone.setdefault(entry.sha256, name)
     for name in [n for n, (_, state) in todo.items() if state == "new"]:
         before = gone.pop(good[name].sha256, None)
