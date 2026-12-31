@@ -14,6 +14,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageGrab
 
+from stillhere import window as look
 from stillhere.window import Window
 
 
@@ -76,7 +77,9 @@ def main(out):
     shoot("2-ready")
     window.check()
     shoot("3-fine")
+    backup.parent.mkdir()
     window.backup.set(str(backup))
+    look.same_disk = lambda *both: False  # the picture is of someone with a real USB disk
     window.save()
     shoot("4-backup")
     files = sorted(folder.rglob("*.jpg"))
