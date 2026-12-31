@@ -22,7 +22,7 @@ class Row:
     """One file in the list. `can` holds what may be done about it."""
 
     name: str
-    kind: str  # damaged, missing, changed, unreadable, broken, differs, lacks, new, bare
+    kind: str  # damaged, missing, changed, unreadable, broken, differs, lacks, new, bare, failed
     why: str
     can: tuple = ()
 
@@ -76,17 +76,25 @@ def short(path, most=46):
     return path if len(path) <= most else "\u2026" + path[-(most - 1):]
 
 
-def welcome():
+def welcome(pictures=False):
+    """`pictures`: there is a Pictures folder with something in it to suggest."""
+    choose = ("Choose my folder\u2026", "choose")
+    suggest = ("Look after my Pictures folder", "pictures")
     return Story(
         CALM, "Are your photos still OK?",
         "Files can break without any warning, and you only notice years later. Choose the "
         "folder that you cannot replace, and stillhere will watch over it.",
-        ("Choose my folder\u2026", "choose"),
+        suggest if pictures else choose,
+        ("Choose another folder\u2026", "choose") if pictures else (),
     )
 
 
-def ready(folder, known, last=None, now=None):
-    """A folder is chosen, and nothing is going on. `known` is how many files the record has."""
+STALE = 60 * 86400
+
+
+def ready(folder, known, last=None, now=None, backed=None):
+    """A folder is chosen, and nothing is going on. `known` is how many files the record has,
+    `last` and `backed` are when it was last checked and backed up."""
     if not known:
         return Story(
             CALM, "Ready for the first look",
@@ -94,7 +102,17 @@ def ready(folder, known, last=None, now=None):
             "breaks. It does not change your files, and nothing leaves this computer.",
             ("Look now", "check"),
         )
+    now = time.time() if now is None else now
+    if backed and now - backed > STALE:
+        return Story(
+            WARN, f"Your last backup was {ago(backed, now)}",
+            "What came in since then exists only once. Connect your backup, and bring it up "
+            "to date.", ("Back up now", "save"), ("Check now", "check"))
     when = f"Last checked {ago(last, now)}. " if last else ""
+    if backed:
+        return Story(CALM, f"Watching over {many(known, 'file')}",
+                     f"{when}Last backup {ago(backed, now)}.",
+                     ("Back up now", "save"), ("Only check", "check"))
     return Story(
         CALM, f"Watching over {many(known, 'file')}",
         f"{when}Check again before you make a backup, so that a broken file never replaces "
@@ -104,7 +122,8 @@ def ready(folder, known, last=None, now=None):
 
 
 WORDS = {
-    "check": "Checking your files", "repair": "Bringing your files back",
+    "check": "Checking your files", "save": "Making your backup",
+    "repair": "Bringing your files back",
     "verify": "Comparing with your backup", "protect": "Making repair data",
     "accept": "Remembering your files", "record": "Going back to the earlier list",
 }
@@ -143,9 +162,8 @@ def rows_of(report, record):
 def checked(report, record, first=False, backup=False, protected=False):
     """After a check. `backup` and `protected` say what there is to repair from."""
     rows = rows_of(report, record)
-    total = report.unchanged + len(report.new) + len(report.edited) + len(report.moved)
     if not rows:
-        return _fine(report, total, first)
+        return _fine(report, first, backup)
     lost = [row.name for row in rows if row.kind in ("damaged", "missing", "unreadable")
             and "repair" in row.can]
     broken = [row.name for row in rows if row.kind in ("broken", "unreadable")
@@ -181,7 +199,30 @@ def checked(report, record, first=False, backup=False, protected=False):
     )
 
 
-def _fine(report, total, first):
+def _looked_at(report):
+    return (report.unchanged + len(report.new) + len(report.edited) + len(report.moved)
+            + len(report.tagged))
+
+
+def _elsewhere(report):
+    """A sentence about files that only a cloud service has."""
+    count = len(report.online)
+    if not count:
+        return ""
+    return (f" {many(count, 'file')} {is_are(count)} only in the cloud (OneDrive or iCloud, for "
+            "example) and could not be looked at.")
+
+
+def _fine(report, first, backup):
+    total = _looked_at(report)
+    if report.online and not total:
+        return Story(
+            WARN, "These files are only in the cloud",
+            "OneDrive, iCloud or a similar service keeps them, and this computer has nothing but "
+            "their names. To have them checked, tell that service to keep them on this device.",
+            ("Check again", "check"), ("Choose another folder\u2026", "choose"))
+    save = ("Back up now" if backup else "Make a backup\u2026", "save")
+    again = ("Check again", "check")
     if not total:
         return Story(CALM, "This folder is empty", "Choose the folder that holds your files.",
                      ("Choose another folder\u2026", "choose"))
@@ -193,8 +234,8 @@ def _fine(report, total, first):
     if first:
         return Story(
             GOOD, f"{many(total, 'file')} looked at, and nothing seems broken",
-            "From now on stillhere will notice if one of them breaks. Let it check every week, "
-            "or press the button before each backup.", ("Check again", "check"))
+            "From now on stillhere will notice if one of them breaks. To bring it back then, it "
+            "needs a backup: a USB disk is enough." + _elsewhere(report), save, again)
     news = []
     if report.new:
         news.append(many(len(report.new), "new file"))
@@ -202,10 +243,68 @@ def _fine(report, total, first):
         news.append(f"{number(len(report.edited))} that you edited")
     if report.moved:
         news.append(f"{number(len(report.moved))} moved or renamed")
+    if report.tagged:
+        news.append(f"{many(len(report.tagged), 'photo')} with new tags or notes")
     return Story(
         GOOD, f"All {number(total)} files are fine" if total > 1 else "Your file is fine",
-        "Nothing is damaged or missing. " + (f"Also seen: {', '.join(news)}. " if news else "")
-        + "This is a good moment to make a backup.", ("Check again", "check"))
+        "Nothing is damaged or missing." + (f" Also seen: {', '.join(news)}." if news else "")
+        + _elsewhere(report), save, again)
+
+
+def saved(done, record, where, same_disk=False):
+    """After a backup. `done` is what `backup` returned, `where` the folder it is in."""
+    rows = rows_of(done.report, record)
+    news = []
+    if done.copied:
+        news.append(f"{many(len(done.copied), 'file')} copied")
+    if done.updated:
+        news.append(f"{many(len(done.updated), 'file')} updated, with the earlier version kept")
+    if done.moved:
+        news.append(f"{number(len(done.moved))} moved or renamed")
+    text = ". ".join(news) + "." if news else "Nothing new had to be copied."
+    if done.copied or done.updated:
+        text += " Each copy was read again to make sure."
+    if done.healed:
+        one = len(done.healed) == 1
+        text += (f" {many(len(done.healed), 'copy', 'copies')} in your backup "
+                 f"{'was' if one else 'were'} damaged and {'is' if one else 'are'} replaced.")
+    text += _elsewhere(done.report)
+    if same_disk:
+        text += (" But it is on the same disk as your files. If that disk dies, both are gone: "
+                 "use another one.")
+    if done.failed:
+        rows = [Row(name, "failed", f"it was not copied: {why}")
+                for name, why in done.failed.items()] + rows
+        return Story(WARN, f"{many(len(done.failed), 'file')} could not be copied",
+                     f"The rest of the backup is fine. {text}", ("Try again", "save"),
+                     ("Choose another backup\u2026", "backup"), rows)
+    lost = [row for row in rows if "repair" in row.can]
+    if rows:
+        head = f"Backup made, without {called([row.name for row in rows])}"
+        why = ("Damaged or missing files were left out, so that the good copies in your backup "
+               "stay." if lost else "Look at what is below first. Until then your backup keeps "
+               "what it has.")
+        return Story(WARN, head, f"{why} {text}",
+                     ("Bring them back" if len(lost) > 1 else "Bring it back", "repair") if lost
+                     else ("Back up again", "save"), ("Check again", "check"), rows)
+    if done.unsaved:
+        text += f" (No list could be saved there: {done.unsaved}.)"
+    return Story(WARN if same_disk else GOOD,
+                 f"Your backup is up to date: {many(done.total, 'file')}", text,
+                 ("Done", "home"), ("Compare every byte", "heal"))
+
+
+def backup_away(where):
+    return Story(WARN, "Your backup is not connected",
+                 f"{where}\nConnect that disk and try again.", ("Try again", "again"),
+                 ("Choose another backup\u2026", "backup"))
+
+
+def no_room(message):
+    return Story(WARN, "Your backup disk is full",
+                 f"{message[:1].upper()}{message[1:]}. Nothing was copied. Use a larger disk, or "
+                 "make room on this one.", ("Try again", "again"),
+                 ("Choose another backup\u2026", "backup"))
 
 
 def repaired(restored, failed, rows, backup=False):
@@ -243,14 +342,14 @@ def compared(matching, different, missing, unrecorded):
         count = len(different) + len(missing)
         return Story(
             WARN, f"Your backup lacks {many(count, 'file')}",
-            f"{many(matching, 'file')} in it {'is' if matching == 1 else 'are'} exact. Check your "
-            "files, make a new backup, and compare again.",
-            ("Check my files", "check"), ("Compare again", "verify"), rows)
+            f"{many(matching, 'file')} in it {'is' if matching == 1 else 'are'} exact. The rest "
+            "can be put right now, if your files here are fine.",
+            ("Fix my backup", "heal"), ("Compare again", "verify"), rows)
     if unrecorded:
         return Story(
             WARN, f"{many(len(unrecorded), 'new file')} not compared yet",
-            f"The other {number(matching)} are all in your backup. Check your files first, and "
-            "then compare again.", ("Check my files", "check"), (), rows)
+            f"The other {number(matching)} are all in your backup.",
+            ("Back up now", "save"), ("Check my files", "check"), rows)
     return Story(GOOD, "Your backup is complete",
                  f"All {number(matching)} files are in it, exactly as they are here."
                  if matching != 1 else "Your file is in it, exactly as it is here.",

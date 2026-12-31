@@ -39,6 +39,10 @@ def main(program):
         os.utime(video, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         assert subprocess.run([program, "repair", folder], timeout=120).returncode == 0
         assert video.read_bytes() == bytes(range(256)) * 400, "repair did not restore"
+        with tempfile.TemporaryDirectory() as disk:
+            assert subprocess.run([program, "backup", folder, disk], timeout=120).returncode == 0
+            copy = Path(disk, Path(folder).name, "a.bin")
+            assert copy.read_bytes() == video.read_bytes(), "the backup is not the same"
 
     # The window must open and stay open.
     window = subprocess.Popen([program])

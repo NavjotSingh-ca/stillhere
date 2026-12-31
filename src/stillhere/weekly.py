@@ -22,6 +22,7 @@ from xml.sax.saxutils import escape
 NAME = "stillhere weekly check"
 LABEL = "io.github.navjotsingh-ca.stillhere"
 MONTH = 30 * 86400
+STALE = 2 * MONTH
 WEEK = 7 * 86400 - 6 * 3600  # a little less, so that the day of the week stays the same
 
 
@@ -73,6 +74,33 @@ def note_check(folder, memory=None, now=None):
     _note("checked", folder, memory, time.time() if now is None else now)
 
 
+def backup_of(folder, memory=None):
+    """The folder with the backup of this one, or "" if none was chosen."""
+    saved = recall(memory)
+    chosen = saved.get("backups")
+    found = chosen.get(str(folder)) if isinstance(chosen, dict) else None
+    if found is None and saved.get("folder") == str(folder):
+        found = saved.get("backup")  # as versions before 0.4 noted it
+    return found if isinstance(found, str) else ""
+
+
+def set_backup(folder, backup, memory=None):
+    chosen = recall(memory).get("backups")
+    chosen = chosen if isinstance(chosen, dict) else {}
+    remember(memory, backups={**chosen, str(folder): str(backup)})
+
+
+def last_backup(folder, memory=None):
+    return _noted("saved", folder, memory) or None
+
+
+def note_backup(folder, memory=None, now=None, thorough=False):
+    now = time.time() if now is None else now
+    _note("saved", folder, memory, now)
+    if thorough or not _noted("compared", folder, memory):
+        _note("compared", folder, memory, now)  # the first backup was read back anyway
+
+
 def folders(memory=None):
     """The folders that are checked every week."""
     chosen = recall(memory).get("weekly")
@@ -113,9 +141,10 @@ def due(folder, memory=None, now=None):
 def run(show, memory=None, now=None):
     """Checks each chosen folder if it is time for it.
 
-    Calls show(folder, report) only if something is wrong; the report is None if the list
-    of the folder is damaged, or if its disk was not there for a long time. Returns what
-    was done with each folder, in a word.
+    A folder that was backed up before is backed up again, if its backup is connected.
+    Calls show(folder, found) only if something is wrong. What was found is a Report, a
+    Backup or an error, or None if the list of the folder is damaged, or its disk or its
+    backup were not there for a long time. Returns what was done with each folder, in a word.
     """
     with contextlib.suppress(OSError, AttributeError):
         os.nice(10)  # nobody waits for this
@@ -143,9 +172,7 @@ def _look(folder, memory, now):
     # An empty folder where the disk should be is not a folder that lost everything.
     here = Path(folder).is_dir() and (last is None or Path(folder, RECORD).exists())
     if not here:
-        reminded = _noted("reminded", folder, memory) or 0
-        if last and now - last > MONTH and now - reminded > MONTH:
-            _note("reminded", folder, memory, now)
+        if last and now - last > MONTH and _remind(folder, memory, now):
             return "away", None
         return "not connected", None
     if not due(folder, memory, now):
@@ -158,14 +185,52 @@ def _look(folder, memory, now):
             percent = protection(folder)
             if percent and not report.unsaved:
                 protect(folder, percent, upkeep=False)
+            saved = _save(folder, report, memory, now)
         except DamagedRecord:
-            report = None
+            report = saved = None
         except OSError:  # the disk went away in the middle
             return "not connected", None
     if not Path(folder).is_dir():
         return "not connected", None
     note_check(folder, memory, now)
-    return ("trouble" if report is None or report.bad or report.unsaved else "fine"), report
+    if report is None or report.bad or report.unsaved:
+        return "trouble", report
+    if saved is not None:
+        return "trouble", saved
+    backed = last_backup(folder, memory)
+    if backed and now - backed > STALE and _remind(folder, memory, now):
+        return "away", None
+    return "fine", report
+
+
+def _remind(folder, memory, now):
+    """Something that is not urgent is said once a month."""
+    if now - (_noted("reminded", folder, memory) or 0) < MONTH:
+        return False
+    _note("reminded", folder, memory, now)
+    return True
+
+
+def _save(folder, report, memory, now):
+    """Bring the backup up to date. Returns what went wrong, or None."""
+    from .backup import backup
+    from .core import RECORD, RecordError
+
+    copy = backup_of(folder, memory)
+    # Only a backup that the user has made before, and only if its disk is here.
+    if not (copy and last_backup(folder, memory) and Path(copy, RECORD).exists()):
+        return None
+    if report.unsaved:
+        return None
+    thorough = now - (_noted("compared", folder, memory) or 0) > MONTH
+    try:
+        done = backup(folder, copy, thorough, report=report)
+    except RecordError as error:
+        return error
+    except OSError:  # pulled out in the middle
+        return None
+    note_backup(folder, memory, now, thorough)
+    return done if done.failed else None
 
 
 @contextlib.contextmanager

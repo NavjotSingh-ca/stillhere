@@ -7,6 +7,7 @@ experiments/measure.py for how much each one misses.
 
 import contextlib
 import gzip
+import hashlib
 import os
 import struct
 import warnings
@@ -163,6 +164,34 @@ def _jpeg(path):
             at = _end_of_scan(data, at)
     if start and _emptied(data, start, min(at, len(data))):
         return "a part of the picture is empty"
+    return None
+
+
+def picture_print(path):
+    """A fingerprint of a JPEG's picture alone, without the notes around it.
+
+    Photo programs write tags, titles and stars into the file. That changes the file,
+    but not what this covers. None if it is not a JPEG, or an unusual one.
+    """
+    if path.suffix.lower() not in {".jpg", ".jpeg"}:
+        return None
+    data = path.read_bytes()
+    if data[:2] != b"\xff\xd8":
+        return None
+    seen, at = hashlib.sha256(), 2
+    while at + 2 <= len(data) and data[at] == 0xFF:
+        mark = data[at + 1]
+        if mark == 0xFF:
+            at += 1
+            continue
+        if mark == 0xD9:
+            return seen.hexdigest()
+        stop = at + 2 + int.from_bytes(data[at + 2 : at + 4], "big")
+        if mark == 0xDA:
+            stop = _end_of_scan(data, stop)
+        if mark != 0xFE and not 0xE0 <= mark <= 0xEF:  # not a note
+            seen.update(data[at:stop])
+        at = stop
     return None
 
 

@@ -3,6 +3,7 @@ import re
 import pytest
 
 from stillhere import story
+from stillhere.backup import Backup
 from stillhere.core import Report
 from stillhere.story import BAD, CALM, GOOD, WARN, Row
 
@@ -97,6 +98,13 @@ def every():
     yield from (story.repaired(["a"], [], []), story.repaired([], ["a"], rows))
     yield from (story.compared(1, [], [], []), story.compared(1, ["a"], [], []))
     yield from (story.protected(1, 0, []), story.protected(1, 0, ["a"]))
+    done = Backup(Report(unchanged=3), copied=["a"], healed=["b"], same=1)
+    full = Backup(Report(damaged={"a.jpg": "x"}), left_out=["a.jpg"], same=1)
+    yield from (story.saved(done, {}, "w"), story.saved(done, {}, "w", True))
+    broken = Backup(Report(), failed={"a": "x"})
+    yield from (story.saved(full, KNOWN, "w"), story.saved(broken, {}, "w"))
+    yield from (story.backup_away("w"), story.no_room("no room"), story.welcome(True))
+    yield from (story.ready("f", 3, 1, 9e9, 1), story.checked(Report(online=["a"]), {}))
     yield from (story.record_damaged(), story.trouble("x"), story.away("f"))
     yield from (story.wrong_backup("x"), story.checked(Report(new=["a"]), {}, first=True))
 
@@ -107,3 +115,40 @@ def test_every_story_offers_a_next_step_and_never_speaks_of_commands():
         assert not re.search(r"stillhere (check|repair|accept|verify|restore)", said.text), said
         assert "None" not in said.text + said.headline
     assert story.welcome().tone == CALM
+
+
+def test_a_backup_in_words():
+    done = Backup(Report(unchanged=3), copied=["a", "b"], updated=["c"], healed=["d"], same=9)
+    said = story.saved(done, {}, "w")
+    assert (said.tone, said.headline) == (GOOD, "Your backup is up to date: 13 files")
+    assert "2 files copied. 1 file updated, with the earlier version kept." in said.text
+    assert "1 copy in your backup was damaged and is replaced." in said.text
+    assert story.saved(done, {}, "w", same_disk=True).tone == WARN
+    nothing = story.saved(Backup(Report(unchanged=3), same=3), {}, "w")
+    assert nothing.text == "Nothing new had to be copied."
+
+
+def test_a_backup_never_sounds_complete_when_it_is_not():
+    damaged = Report(damaged={"a.jpg": "x"}, unchanged=2)
+    said = story.saved(Backup(damaged, left_out=["a.jpg"], same=2), KNOWN, "w")
+    assert said.tone == WARN and said.headline == "Backup made, without 1 photo"
+    assert said.main == ("Bring it back", "repair")
+    changed = Report(changed=["a.jpg"], unchanged=2)
+    said = story.saved(Backup(changed, left_out=["a.jpg"], same=2), KNOWN, "w")
+    assert said.tone == WARN and said.main[1] == "save"
+    said = story.saved(Backup(Report(), failed={"a": "disk full"}), {}, "w")
+    assert said.tone == WARN and said.rows[0].why == "it was not copied: disk full"
+
+
+def test_an_old_backup_is_mentioned():
+    day = 86400
+    assert story.ready("f", 5, 100 * day, 101 * day, backed=99 * day).tone == CALM
+    said = story.ready("f", 5, 100 * day, 101 * day, backed=day)
+    assert said.tone == WARN and said.headline == "Your last backup was 100 days ago"
+
+
+def test_files_in_the_cloud_are_mentioned_and_never_called_fine():
+    said = story.checked(Report(unchanged=3, online=["a", "b"]), {})
+    assert said.headline == "All 3 files are fine"
+    assert "2 files are only in the cloud" in said.text
+    assert story.checked(Report(online=["a"]), {}).tone == WARN

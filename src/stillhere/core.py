@@ -9,22 +9,28 @@ import os
 import re
 import shutil
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import recovery
-from .formats import KEEPSAKES, problem
+from .formats import KEEPSAKES, picture_print, problem
 
 RECORD = ".stillhere.tsv"
 ASIDE = ".stillhere-damaged"
+OLD = ".stillhere-old"  # in a backup: earlier versions of files that were edited
 WORK = ".stillhere-work"  # where a file is put together before it is trusted
 # Files that operating systems rewrite on their own. Nobody keeps them on purpose.
 SKIP_FILES = {".ds_store", "thumbs.db", "desktop.ini", ".localized"}
 SKIP_FOLDERS = {
-    ASIDE, WORK, recovery.FOLDER, "$RECYCLE.BIN", "System Volume Information", ".Trashes",
+    ASIDE, OLD, WORK, recovery.FOLDER, "$RECYCLE.BIN", "System Volume Information", ".Trashes",
     ".Spotlight-V100", ".fseventsd", ".TemporaryItems", "lost+found",
 }
 PART = ".stillhere-part"
+# An Apple Photos library is a folder. Only these parts of it hold what people put in; the
+# rest is remade by the program all the time. The same goes for Lightroom's previews.
+LIBRARIES, ORIGINALS = (".photoslibrary", ".photolibrary"), {"originals", "Masters"}
+REMADE = ".lrdata"
+PICTURE = "# picture\t"
 HEADER = "# stillhere 1: sha256, size in bytes, modified (ns since 1970), path\n"
 
 
@@ -53,6 +59,7 @@ class Entry:
     sha256: str
     size: int
     mtime_ns: int
+    picture: str = ""  # for JPEGs: the fingerprint of the picture without its tags
 
 
 @dataclass
@@ -63,6 +70,8 @@ class Report:
     new: list = field(default_factory=list)
     edited: list = field(default_factory=list)
     changed: list = field(default_factory=list)  # photos, video, sound
+    tagged: list = field(default_factory=list)  # photos with other tags but the same picture
+    online: list = field(default_factory=list)  # kept by a cloud service, not on this disk
     moved: list = field(default_factory=list)  # (old, new)
     unchanged: int = 0
     unsaved: str = ""  # why the record could not be written
@@ -80,10 +89,32 @@ def digest(path):
     return h.hexdigest()
 
 
+def online_only(stat):
+    """Is this only the name of a file that OneDrive or iCloud keeps elsewhere?
+
+    Reading it would download it, and a whole collection may not even fit on the disk.
+    """
+    windows = getattr(stat, "st_file_attributes", 0)
+    return bool(windows & 0x441000 or getattr(stat, "st_flags", 0) & 0x40000000)
+
+
+def _remade(name):
+    """Does a program remake this file by itself, so that nobody needs to keep it?"""
+    folders = name.split("/")[:-1]
+    for number, folder in enumerate(folders):
+        if folder.endswith(REMADE):
+            return True
+        if folder.endswith(LIBRARIES):
+            return folders[number + 1 : number + 2] not in [[part] for part in ORIGINALS]
+    return False
+
+
 def walk(root, on_error):
     """Yield the relative path of every ordinary file. Links are not followed."""
     for folder, dirs, files in os.walk(root, onerror=on_error):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_FOLDERS)
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_FOLDERS and not d.endswith(REMADE))
+        if folder.endswith(LIBRARIES):
+            dirs[:], files = [d for d in dirs if d in ORIGINALS], []
         for name in sorted(files):
             if name.startswith(RECORD) or name.endswith(PART) or name.lower() in SKIP_FILES:
                 continue
@@ -144,12 +175,15 @@ def restore_record(root):
 
 
 def _parse(path):
-    record = {}
+    record, pictures = {}, {}
     text = path.read_text(encoding="utf-8", errors="surrogateescape")
     body, mark, seal = text.rpartition(END)
     if not mark or seal.strip() != _seal(body):
         raise DamagedRecord(f"the record {path} is damaged or was edited by hand")
     for number, line in enumerate(body.split("\n"), 1):
+        if line.startswith(PICTURE):
+            _, picture, name = line.split("\t", 2)
+            pictures[_unescape(name)] = picture
         if not line or line.startswith("#"):
             continue
         try:
@@ -160,6 +194,8 @@ def _parse(path):
             record[name] = Entry(sha, int(size), int(mtime))
         except ValueError:
             raise DamagedRecord(f"line {number} of {path} is damaged") from None
+    for name in pictures.keys() & record.keys():
+        record[name] = replace(record[name], picture=pictures[name])
     return record
 
 
@@ -170,6 +206,12 @@ def save(root, record):
     body = HEADER + "".join(
         f"{e.sha256}\t{e.size}\t{e.mtime_ns}\t{_escape(name)}\n"
         for name, e in sorted(record.items())
+    )
+    # Versions before 0.4 skip these lines, as they do every line that starts with "#".
+    body += "".join(
+        f"{PICTURE}{e.picture}\t{_escape(name)}\n"
+        for name, e in sorted(record.items())
+        if e.picture
     )
     text = f"{body}{END}{_seal(body)}\n"
     # Writing the same record again would replace .old, the one way back.
@@ -190,9 +232,9 @@ def check(root, write=True, progress=None):
     A file is damaged when its bytes changed but its size and date did not, when
     it became empty, or when it changed (or is new) and fails its own format's
     check. A photo, video or sound file that changed in any other way is reported
-    as changed. In all these cases, and when a file is missing, the record keeps
-    the good fingerprint, so the file can be repaired and is reported again until
-    it is repaired or accepted.
+    as changed, unless only its tags are different. In all these cases, and when a
+    file is missing, the record keeps the good fingerprint, so the file can be
+    repaired and is reported again until it is repaired or accepted.
     """
     root = Path(root)
     old = load(root)
@@ -210,28 +252,39 @@ def check(root, write=True, progress=None):
         path = root / name
         try:
             stat = path.stat()
+            if online_only(stat):
+                report.online.append(name)
+                continue
             now = Entry(digest(path), stat.st_size, stat.st_mtime_ns)
         except OSError as error:
             report.unreadable[name] = error.strerror
             continue
         if before and before.sha256 == now.sha256:
             report.unchanged += 1
-            record[name] = now
+            record[name] = replace(now, picture=before.picture or _picture_of(path))
         elif before and (before.size, before.mtime_ns) == (now.size, now.mtime_ns):
             report.damaged[name] = "its contents changed, but its size and date did not"
         elif before and before.size and not now.size:
             report.damaged[name] = "is now empty"
         elif reason := problem(path):
             report.damaged[name] = reason
-        elif before and path.suffix.lower() in KEEPSAKES:
-            report.changed.append(name)
         else:
-            (report.edited if before else report.new).append(name)
+            now = replace(now, picture=_picture_of(path))
+            if before and before.picture and before.picture == now.picture:
+                report.tagged.append(name)
+            elif before and path.suffix.lower() in KEEPSAKES:
+                report.changed.append(name)
+                continue
+            else:
+                (report.edited if before else report.new).append(name)
             record[name] = now
 
     # A folder that could not be opened hides files; they are not "missing".
     hidden = tuple(f"{u}/" for u in report.unreadable)
     gone = [n for n in old if n not in seen and not n.startswith(hidden)]
+    for name in [n for n in gone if _remade(n)]:  # recorded by a version that did not know
+        gone.remove(name)
+        del record[name]
     arrived = {}
     for name in report.new:
         arrived.setdefault(record[name].sha256, []).append(name)
@@ -251,6 +304,13 @@ def check(root, write=True, progress=None):
         except OSError as error:  # a locked card or a DVD: still say what was found
             report.unsaved = error.strerror or str(error)
     return report
+
+
+def _picture_of(path):
+    try:
+        return picture_print(path) or ""
+    except OSError:
+        return ""
 
 
 def accept(root, names):
@@ -282,7 +342,7 @@ def accept(root, names):
         path = root / name
         if path.is_file() and not path.is_symlink():
             stat = path.stat()
-            record[name] = Entry(digest(path), stat.st_size, stat.st_mtime_ns)
+            record[name] = Entry(digest(path), stat.st_size, stat.st_mtime_ns, _picture_of(path))
         elif record.pop(name, None) is None:
             unknown.append(name)
     save(root, record)
@@ -389,6 +449,8 @@ def protect(root, percent=10, progress=None, upkeep=True):
             had += 1
             continue
         try:
+            if online_only((root / name).stat()):
+                continue
             if recovery.make(root / name, target, entry.sha256, entry.size, percent):
                 made += 1
             else:

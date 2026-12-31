@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from stillhere import weekly
+from stillhere.backup import backup
 from stillhere.cli import main
 from stillhere.core import RECORD, check, protect
 
@@ -115,6 +116,70 @@ def test_it_keeps_the_repair_data_up_to_date(folder):
     before = len(list((folder / ".stillhere-recovery").glob("*.rs")))
     assert look(7)[0] == "fine"
     assert len(list((folder / ".stillhere-recovery").glob("*.rs"))) == before + 1
+
+
+def with_backup(folder, tmp_path):
+    copy = tmp_path / "usb" / "files"
+    backup(folder, copy)
+    weekly.set_backup(folder, copy)
+    weekly.note_backup(folder, now=1000)
+    (folder / "new.txt").write_text("new")
+    return copy
+
+
+def test_the_backup_is_brought_up_to_date_too(folder, tmp_path):
+    copy = with_backup(folder, tmp_path)
+    assert look(7) == ("fine", [])
+    assert (copy / "new.txt").read_text() == "new"
+    assert weekly.last_backup(folder) == 1000 + 7 * DAY
+
+
+def test_a_backup_that_was_only_chosen_is_not_written_to(folder, tmp_path):
+    (tmp_path / "usb").mkdir()
+    weekly.set_backup(folder, tmp_path / "usb")
+    assert look(7) == ("fine", [])
+    assert list((tmp_path / "usb").iterdir()) == []
+
+
+def test_damage_does_not_reach_the_backup(folder, tmp_path):
+    copy = with_backup(folder, tmp_path)
+    ruin(folder)
+    assert look(7)[0] == "trouble"
+    assert (copy / "a.txt").read_text().startswith("hello") and (copy / "new.txt").exists()
+
+
+def test_once_a_month_every_byte_of_the_backup_is_read(folder, tmp_path):
+    copy = with_backup(folder, tmp_path)
+    ruin(copy)
+    look(7)
+    assert (copy / "a.txt").read_text().startswith("jello")
+    look(35)
+    assert (copy / "a.txt").read_text().startswith("hello")
+
+
+def test_an_unplugged_backup_is_mentioned_after_two_months(folder, tmp_path):
+    copy = with_backup(folder, tmp_path)
+    copy.parent.rename(tmp_path / "drawer")
+    for day in range(7, 60, 7):
+        assert look(day) == ("fine", [])
+    assert look(63) == ("away", [(str(folder), None)])
+    assert look(70) == ("fine", [])
+    assert not copy.exists()
+
+
+def test_a_full_backup_disk_is_mentioned(folder, tmp_path, monkeypatch):
+    with_backup(folder, tmp_path)
+    monkeypatch.setattr("stillhere.backup.SPARE", 1 << 70)
+    what, shown = look(7)
+    assert what == "trouble" and "not enough room" in str(shown[0][1])
+    assert weekly.last_backup(folder) == 1000
+
+
+def test_the_backup_chosen_in_an_earlier_version_is_known(home):
+    weekly.remember(folder="/a", backup="/b")
+    assert weekly.backup_of("/a") == "/b" and weekly.backup_of("/c") == ""
+    weekly.set_backup("/c", "/d")
+    assert (weekly.backup_of("/a"), weekly.backup_of("/c")) == ("/b", "/d")
 
 
 def test_two_checks_do_not_run_at_once(folder):
@@ -226,3 +291,15 @@ def test_this_computer_accepts_it(tmp_path, monkeypatch):
     finally:
         weekly.drop()
     assert not weekly.is_on()
+
+
+def test_the_backup_command(folder, tmp_path, capsys):
+    usb = tmp_path / "usb"
+    assert main(["backup", str(folder), str(usb)]) == 2  # not there: never made on thin air
+    usb.mkdir()
+    assert main(["backup", str(folder), str(usb)]) == 0
+    said = capsys.readouterr().out
+    assert "1 files are safe in" in said and (usb / "files" / "a.txt").exists()
+    ruin(folder)
+    assert main(["backup", str(folder), str(usb), "--thorough"]) == 1
+    assert "LEFT OUT" in capsys.readouterr().out

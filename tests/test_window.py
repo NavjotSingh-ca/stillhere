@@ -47,6 +47,7 @@ def window(screen, root, tmp_path, monkeypatch):
             raise AssertionError(f"{name}: {args}")
 
         monkeypatch.setattr(f"tkinter.{module}.{name}", unexpected)
+    monkeypatch.setattr("stillhere.window.pictures_folder", lambda: None)
     # Tk only prints what goes wrong in a callback.
     monkeypatch.setattr(screen, "report_callback_exception", lambda *a: trouble.append(a))
     trouble = []
@@ -122,21 +123,83 @@ def test_from_the_first_look_to_a_repair(window, folder, monkeypatch, tmp_path):
     assert finish(window).tone == story.GOOD and "3 files" in window.story.headline
     assert window.tiles.winfo_ismapped() and not window.listing.winfo_ismapped()
 
-    backup = shutil.copytree(folder, tmp_path / "backup")
+    # The next thing to do is a backup, on a disk that has other things on it too.
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    (usb / "letter.doc").write_text("x")
+    answer(monkeypatch, "askdirectory", str(usb))
+    assert window.main["text"].startswith("Make a backup")
+    window.main.invoke()
+    assert finish(window).headline == "Your backup is up to date: 3 files"
+    assert "same disk" in window.story.text
+    assert (usb / "files" / "sub" / "c.txt").exists()
+    assert window.backup.get() == str(usb / "files")
+    window.main.invoke()
+    assert "Last backup just now" in window.story.text
+
     good = (folder / "a.txt").read_bytes()
     ruin(folder / "a.txt")
     (folder / "sub/c.txt").unlink()
     window.main.invoke()
-    assert finish(window).tone == story.BAD
+    said = finish(window)
+    assert said.headline == "Backup made, without 2 files" and said.main[1] == "repair"
     assert window.listing.winfo_ismapped() and not window.tiles.winfo_ismapped()
     assert window.tree.get_children() == ("0", "1")
 
-    # No backup is chosen yet, so the button asks for it and then goes on.
-    answer(monkeypatch, "askdirectory", str(backup))
     window.main.invoke()
     assert finish(window).headline == "2 files are back, exactly as before"
     assert (folder / "a.txt").read_bytes() == good and (folder / "sub/c.txt").exists()
     assert window.tiles.winfo_ismapped()
+
+
+def test_repair_asks_for_the_backup_and_goes_on(window, folder, backup, monkeypatch, tmp_path):
+    use(window, folder)
+    ruin(folder / "a.txt")
+    window.check()
+    assert finish(window).tone == story.BAD
+    # Even a folder that is laid out in another way will do.
+    other = tmp_path / "other"
+    (other / "deep").mkdir(parents=True)
+    (backup / "a.txt").rename(other / "deep" / "x.txt")
+    answer(monkeypatch, "askdirectory", str(other))
+    window.main.invoke()
+    assert finish(window).headline == "1 file is back, exactly as before"
+
+
+def test_an_unplugged_backup_is_not_made_anew_somewhere_else(window, folder, tmp_path):
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    use(window, folder, disk)
+    window.save()
+    assert finish(window).headline.startswith("Your backup is up to date")
+    disk.rename(tmp_path / "unplugged")
+    window.save()
+    assert window.job is None and window.story.headline == "Your backup is not connected"
+    assert not disk.exists()
+    (tmp_path / "unplugged").rename(disk)
+    window.main.invoke()
+    assert finish(window).tone != story.BAD and "up to date" in window.story.headline
+
+
+def test_a_damaged_backup_is_fixed(window, folder, tmp_path):
+    use(window, folder, tmp_path / "copy")
+    window.save()
+    finish(window)
+    ruin(tmp_path / "copy" / "a.txt")
+    window.verify()
+    assert finish(window).rows[0].kind == "differs" and window.main["text"] == "Fix my backup"
+    window.main.invoke()
+    assert "1 copy in your backup was damaged and is replaced" in finish(window).text
+    window.verify()
+    assert finish(window).headline == "Your backup is complete"
+
+
+def test_the_pictures_folder_is_suggested(window, folder, monkeypatch):
+    monkeypatch.setattr("stillhere.window.pictures_folder", lambda: folder)
+    window.home()
+    assert window.main["text"] == "Look after my Pictures folder"
+    window.main.invoke()
+    assert window.folder.get() == str(folder) and window.main["text"] == "Look now"
 
 
 def test_one_file_at_a_time(window, folder, backup):

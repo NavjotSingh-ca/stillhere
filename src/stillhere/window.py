@@ -6,16 +6,19 @@ so that the window stays alive, and asks before anything that cannot be taken ba
 
 import contextlib
 import ctypes
+import os
 import queue
 import subprocess
 import sys
 import threading
 import tkinter as tk
 import unicodedata
+from importlib import resources
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
 
 from . import story, weekly
+from .backup import Backup, NoRoom, backup, place, same_disk
 from .core import (
     RECORD,
     DamagedRecord,
@@ -45,9 +48,10 @@ TONES = {  # strong colour, light colour, sign
 KINDS = {
     "damaged": "Damaged", "missing": "Gone", "changed": "Changed", "unreadable": "Cannot be read",
     "broken": "Does not open", "differs": "Different there", "lacks": "Not there",
-    "new": "Not checked yet", "bare": "Not protected",
+    "new": "Not checked yet", "bare": "Not protected", "failed": "Not copied",
 }
-FINISH = {"repair", "accept", "record"}  # work that is not cut off when the window closes
+# Work that is not cut off when the window closes. (A backup can be cut off anywhere.)
+FINISH = {"repair", "accept", "record"}
 
 
 class Stopped(Exception):
@@ -57,6 +61,32 @@ class Stopped(Exception):
 def text(name):
     """A file name need not be valid text, and the window can only show text."""
     return name.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def pictures_folder():
+    """The Pictures folder of this user, if there is something in it."""
+    found = Path.home() / "Pictures"
+    try:
+        if sys.platform == "win32":  # OneDrive likes to move it
+            import winreg
+
+            place = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, place) as key:
+                found = Path(os.path.expandvars(winreg.QueryValueEx(key, "My Pictures")[0]))
+        elif sys.platform != "darwin":
+            settings = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+            for line in (settings / "user-dirs.dirs").read_text(encoding="utf-8").splitlines():
+                if line.startswith("XDG_PICTURES_DIR="):
+                    named = line.split("=", 1)[1].strip().strip('"')
+                    found = Path(named.replace("$HOME", str(Path.home())))
+    except (OSError, ValueError):
+        pass
+    try:
+        own = {"desktop.ini", ".localized", ".ds_store"}
+        some = found != Path.home() and any(p.name.lower() not in own for p in found.iterdir())
+    except OSError:
+        some = False
+    return found if some else None
 
 
 def in_backup(backup, name):
@@ -86,6 +116,11 @@ class Window:
 
         root.title("stillhere")
         root.configure(background=PAGE)
+        with contextlib.suppress(tk.TclError, OSError):
+            data = (resources.files("stillhere") / "icon.png").read_bytes()
+            self.icon = tk.PhotoImage(data=data, master=root)
+            if sys.platform != "darwin":  # there the program itself has the icon
+                root.iconphoto(True, self.icon)
         root.protocol("WM_DELETE_WINDOW", self.close)
         # Tk counts in dots, and a dot is small on a sharp screen.
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96)
@@ -99,7 +134,7 @@ class Window:
 
         saved = weekly.recall(memory)
         self.folder = tk.StringVar(value=self._path(saved.get("folder")))
-        self.backup = tk.StringVar(value=self._path(saved.get("backup")))
+        self.backup = tk.StringVar(value=weekly.backup_of(self.folder.get(), memory))
         self.weekly = tk.BooleanVar()
         self._folders()
         self._card()
@@ -217,8 +252,9 @@ class Window:
         self.tiles.grid(row=2, column=0, sticky="new", padx=px(20), pady=(px(4), px(16)))
         self.tile_buttons = []
         for column, (title, words, label, command) in enumerate((
-            ("Every week", "Looks at this folder once a week, and stays quiet unless something "
-             "is wrong.", "Check it every week", self.set_weekly),
+            ("Every week", "Looks at this folder once a week and updates your backup, if it is "
+             "connected. Stays quiet unless something is wrong.", "Do it every week",
+             self.set_weekly),
             ("Your backup", "Compares every file with your backup, so that you know it can be "
              "relied on.", "Is my backup complete?", self.verify),
             ("Without a backup", "Makes repair data that can fix small damage. It takes about an "
@@ -343,6 +379,8 @@ class Window:
     def _show_paths(self):
         for what, value in (("folder", self.folder.get()), ("backup", self.backup.get())):
             gone = value and not Path(value).is_dir()
+            if what == "backup" and gone and not weekly.last_backup(self.folder.get(), self.memory):
+                gone = not Path(value).parent.is_dir()  # it will be made there
             self.path_labels[what].configure(
                 text=text(story.short(value, 70)) + ("  (not connected)" if gone else "")
                 if value else "Not chosen yet")
@@ -354,6 +392,8 @@ class Window:
     def act(self, action):
         {
             "choose": self.choose, "check": self.check, "stop": self.stop,
+            "pictures": lambda: self.use(pictures_folder()), "home": self.home,
+            "save": self.save, "heal": lambda: self.save(thorough=True),
             "repair": self.repair, "verify": self.verify, "record": self.earlier_record,
             "backup": lambda: self.choose_backup(go_on=True),
             "again": lambda: (self.again or self.check)(),
@@ -362,7 +402,7 @@ class Window:
     def home(self):
         folder = self.folder.get()
         if not folder:
-            return self.tell(story.welcome())
+            return self.tell(story.welcome(bool(pictures_folder())))
         if not Path(folder).is_dir():
             return self.tell(story.away(folder))
         try:
@@ -372,28 +412,38 @@ class Window:
         except OSError as error:
             return self.tell(story.trouble(str(error)))
         self.known = known
-        self.tell(story.ready(folder, known, weekly.last_check(folder, self.memory)))
+        self.tell(story.ready(folder, known, weekly.last_check(folder, self.memory),
+                              backed=weekly.last_backup(folder, self.memory)))
 
     def choose(self):
         chosen = filedialog.askdirectory(
             parent=self.root, title="The folder with your files", mustexist=True,
             initialdir=self.folder.get() or str(Path.home()))
         if chosen:
-            self.folder.set(str(Path(chosen)))
-            weekly.remember(self.memory, folder=self.folder.get())
-            self.home()
+            self.use(chosen)
+
+    def use(self, folder):
+        self.folder.set(str(Path(folder)) if folder else "")
+        self.backup.set(weekly.backup_of(self.folder.get(), self.memory))
+        weekly.remember(self.memory, folder=self.folder.get(), backup=self.backup.get())
+        self.home()
 
     def choose_backup(self, go_on=False):
         chosen = filedialog.askdirectory(
-            parent=self.root, title="The folder in your backup that holds the same files",
+            parent=self.root, title="A USB disk, or the folder that holds your backup",
             mustexist=True, initialdir=self.backup.get() or str(Path.home()))
         if not chosen:
             return False
-        self.backup.set(str(Path(chosen)))
-        weekly.remember(self.memory, backup=self.backup.get())
+        folder, where = self.folder.get(), Path(chosen)
+        if folder:
+            where = place(folder, chosen)
+            if go_on and self.after_backup != "save" and not where.is_dir():
+                where = Path(chosen)  # good copies can be found anywhere in it
+        self.backup.set(str(where))
+        weekly.set_backup(folder, self.backup.get(), self.memory)
         self._show_paths()
         if go_on:
-            self.verify() if self.after_backup == "verify" else self.repair()
+            {"verify": self.verify, "save": self.save, "repair": self.repair}[self.after_backup]()
         elif self.rows:
             self.look()
         return True
@@ -416,6 +466,33 @@ class Window:
             return story.checked(report, load(folder), first, backup, bool(percent))
 
         self.start("check", work, self.check)
+
+    def save(self, thorough=False):
+        """Bring the backup up to date."""
+        self.after_backup = "save"
+        folder, where = self.folder.get(), self.backup.get()
+        if not where:
+            return self.choose_backup(go_on=True)
+        made_before = weekly.last_backup(folder, self.memory)
+        if not made_before and Path(where).is_dir():
+            where = str(place(folder, where))
+            self.backup.set(where)
+            weekly.set_backup(folder, where, self.memory)
+        # Where the disk was, there may be nothing now. A backup is not made on thin air.
+        if not (Path(where, RECORD).exists() if made_before else Path(where).parent.is_dir()):
+            self.again = lambda: self.save(thorough)
+            return self.tell(story.backup_away(where))
+
+        def work():
+            try:
+                done = backup(folder, where, thorough, self.count)
+            except NoRoom as error:
+                return story.no_room(str(error))
+            weekly.note_check(folder, self.memory)
+            weekly.note_backup(folder, self.memory, thorough=thorough)
+            return story.saved(done, load(folder), where, same_disk(folder, where))
+
+        self.start("save", work, lambda: self.save(thorough))
 
     def verify(self):
         self.after_backup = "verify"
@@ -687,14 +764,19 @@ class Window:
 
     def show_found(self, folder, report):
         """Opened by the weekly check: start with what it found."""
-        self.folder.set(folder)
-        weekly.remember(self.memory, folder=folder)
+        self.use(folder)
         self.again = self.check
-        if isinstance(report, Report):
+        if isinstance(report, NoRoom):
+            self.again = self.save
+            self.tell(story.no_room(str(report)))
+        elif isinstance(report, Backup):
+            self.tell(story.saved(report, load(folder), self.backup.get()))
+        elif isinstance(report, RecordError):
+            self.tell(story.wrong_backup(str(report)))
+        elif isinstance(report, Report):
             self.tell(story.checked(report, load(folder), False, self.has_backup(),
                                     bool(protection(folder))))
-        else:
-            self.home()
+
 
 
 def open_window(found=None):

@@ -4,7 +4,9 @@ import time
 from pathlib import Path
 
 from . import __version__
+from .backup import backup, place, same_disk
 from .core import (
+    OLD,
     RECORD,
     DamagedRecord,
     NoRecord,
@@ -66,6 +68,8 @@ def run_check(args):
     show("MISSING", report.missing, limit)
     show("COULD NOT READ", [f"{n}: {why}" for n, why in report.unreadable.items()], limit)
     show("Changed on purpose (date or size changed too)", report.edited, limit)
+    show("New tags or notes, same picture", report.tagged, limit)
+    show("Only in the cloud, not looked at", report.online, limit)
     show("Moved or renamed", [f"{a} -> {b}" for a, b in report.moved], limit)
     print(f"\n{report.unchanged} unchanged, {len(report.new)} new.")
     if not can_decode_pictures():
@@ -121,6 +125,30 @@ def run_repair(args):
     if not restored and not failed and not never_good:
         print("Nothing needed repair.")
     return 1 if failed or never_good else 0
+
+
+def run_backup(args):
+    progress = counter()
+    where = place(args.folder, args.copy)
+    done = backup(args.folder, where, args.thorough, progress)
+    if progress:
+        print("\r\033[K", end="", file=sys.stderr)
+    limit = sys.maxsize if args.all else 20
+    show("Copied", done.copied, limit)
+    show(f"Updated (the earlier version is in {OLD})", done.updated, limit)
+    show("Moved or renamed", done.moved, limit)
+    show("Damaged in the backup, now replaced", done.healed, limit)
+    show("LEFT OUT: damaged, changed or missing here", done.left_out, sys.maxsize)
+    show("COULD NOT COPY", [f"{n}: {why}" for n, why in done.failed.items()], sys.maxsize)
+    if done.report.online:
+        print(f"\n{len(done.report.online)} files are only in the cloud, and were not read.")
+    print(f"\n{done.total} files are safe in {where}")
+    if same_disk(args.folder, where):
+        print("But it is on the same disk as your files. If that disk dies, both are gone.")
+    if done.left_out:
+        print("Your backup still has what it had of the files that were left out. To see why, "
+              "run 'stillhere check'.")
+    return 1 if done.left_out or done.failed else 0
 
 
 def run_verify(args):
@@ -185,12 +213,12 @@ def run_weekly(args):
 
     folder = str(Path(args.which).resolve()) if args.which else None
     if args.what == "run":  # started by the computer, with nobody watching
-        def show(folder, report):
+        def tell(folder, found):
             from .window import open_window
 
-            open_window(found=(folder, report))
+            open_window(found=(folder, found))
 
-        for name, what in weekly.run(show).items():
+        for name, what in weekly.run(tell).items():
             print(f"{name}: {what}")
         return 0
     if args.what == "on":
@@ -283,6 +311,13 @@ def main(argv=None):
     s = sub.add_parser("restore-record", help="carry on after the record itself is damaged")
     s.add_argument("folder")
     s.set_defaults(run=run_restore_record)
+
+    b = sub.add_parser("backup", help="copy what is new and healthy, and heal the backup")
+    b.add_argument("folder")
+    b.add_argument("copy", metavar="backup", help="a disk, or the folder with the backup")
+    b.add_argument("--thorough", action="store_true", help="also read every byte in the backup")
+    b.add_argument("--all", action="store_true", help="list every file")
+    b.set_defaults(run=run_backup)
 
     k = sub.add_parser("weekly", help="check a folder once a week by itself")
     k.add_argument("what", choices=["on", "off", "status", "run"], nargs="?", default="status")
