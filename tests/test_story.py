@@ -153,3 +153,12 @@ def test_files_in_the_cloud_are_mentioned_and_never_called_fine():
     assert said.headline == "All 3 files are fine"
     assert "2 files are only in the cloud" in said.text
     assert story.checked(Report(online=["a"]), {}).tone == WARN
+
+
+def test_nothing_copied_is_never_called_a_backup():
+    said = story.saved(Backup(Report()), {}, "w")
+    assert said.tone == WARN and said.headline == "There was nothing to back up"
+    both = Backup(Report(damaged={"a.jpg": "x"}), left_out=["a.jpg"], as_is=["a.jpg"], copied=["b"])
+    said = story.saved(both, {}, "w")
+    assert said.headline == "Backup made. 1 photo in it needs a look"
+    assert "1 file went in as it is, because the backup had nothing better." in said.text

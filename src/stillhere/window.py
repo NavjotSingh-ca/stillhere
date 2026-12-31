@@ -18,7 +18,7 @@ from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
 
 from . import story, weekly
-from .backup import Backup, NoRoom, backup, place, same_disk
+from .backup import Backup, Gone, NoRoom, backup, place, same_disk
 from .core import (
     RECORD,
     DamagedRecord,
@@ -489,8 +489,11 @@ class Window:
                 done = backup(folder, where, thorough, self.count)
             except NoRoom as error:
                 return story.no_room(str(error))
+            except Gone:
+                return story.pulled_out()
             weekly.note_check(folder, self.memory)
-            weekly.note_backup(folder, self.memory, thorough=thorough)
+            if not done.failed and not done.unsaved:
+                weekly.note_backup(folder, self.memory, thorough=thorough)
             return story.saved(done, load(folder), where, same_disk(folder, where),
                                folder in weekly.folders(self.memory))
 

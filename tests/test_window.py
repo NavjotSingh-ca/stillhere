@@ -187,6 +187,27 @@ def test_an_unplugged_backup_is_not_made_anew_somewhere_else(window, folder, tmp
     assert finish(window).tone != story.BAD and "up to date" in window.story.headline
 
 
+def test_a_disk_pulled_out_in_the_middle(window, folder, tmp_path, monkeypatch):
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    use(window, folder, disk)
+    real, calls = window.count, []
+
+    def pull(looked):
+        calls.append(looked)
+        if len(calls) == 8:
+            disk.rename(tmp_path / "pulled")
+        real(looked)
+
+    monkeypatch.setattr(window, "count", pull)
+    window.save()
+    assert finish(window).headline == "Your backup disk was pulled out"
+    assert not weekly.last_backup(folder, window.memory)
+    (tmp_path / "pulled").rename(disk)
+    window.main.invoke()
+    assert finish(window).headline == "Your backup is up to date: 3 files"
+
+
 def test_a_damaged_backup_is_fixed(window, folder, tmp_path):
     use(window, folder, tmp_path / "copy")
     window.save()

@@ -1,13 +1,16 @@
 """A backup that never replaces a good file with a damaged one.
 
-The folder is checked first, and only files that are as they should be are copied. Every
-copy is read again and compared. A damaged copy in the backup is replaced by the good
-file. Nothing is ever deleted from the backup: earlier versions are kept in
+The folder is checked first. Files that are as they should be are copied, and every copy is
+read again and compared. A damaged file is only copied if the backup has nothing in its
+place, because a damaged photo is better than none. A damaged copy in the backup is replaced
+by the good file. Nothing is ever deleted from the backup: earlier versions are kept in
 `.stillhere-old`, and files that are gone from the folder stay where they are.
 """
 
+import errno
 import hashlib
 import os
+import platform
 import shutil
 import time
 import unicodedata
@@ -15,9 +18,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .core import (
+    BACKUP_OF,
     OLD,
     PART,
-    RECORD,
     Entry,
     RecordError,
     Report,
@@ -28,6 +31,7 @@ from .core import (
     load,
     restore_record,
     save,
+    set_date,
     walk,
 )
 
@@ -38,6 +42,10 @@ class NoRoom(RecordError):
     pass
 
 
+class Gone(RecordError):
+    """The disk with the backup was pulled out."""
+
+
 @dataclass
 class Backup:
     report: Report
@@ -45,7 +53,8 @@ class Backup:
     updated: list = field(default_factory=list)  # edited since; the old one is kept
     healed: list = field(default_factory=list)  # the copy in the backup was damaged
     moved: list = field(default_factory=list)  # renamed in the backup too
-    left_out: list = field(default_factory=list)  # damaged or changed here, so not copied
+    left_out: list = field(default_factory=list)  # damaged, changed or missing here
+    as_is: list = field(default_factory=list)  # of those: copied, as the backup had nothing
     failed: dict = field(default_factory=dict)  # name -> why it could not be copied
     same: int = 0
     unsaved: str = ""  # why the backup could not get a record of its own
@@ -59,17 +68,59 @@ def place(root, chosen):
     """Where in the chosen folder the backup goes.
 
     Someone who chooses a USB disk does not want thousands of photos next to everything
-    else on it, and someone who chooses an existing copy wants that one to be used.
+    else on it, and someone who chooses an existing copy wants that one to be used. Two
+    folders that are both called Photos must not end up in one backup.
     """
     root, chosen = Path(root), Path(chosen)
-    name = root.resolve().name or "Files"
-    if (chosen / RECORD).exists() or _looks_like_copy(root, chosen):
+    if _belongs(root, chosen):
         return chosen
+    name = root.resolve().name or "Files"
+    if chosen.name.lower() == name.lower() and _empty(chosen):
+        return chosen
+    number, place = 1, chosen / name
+    while place.exists() and not (_empty(place) or _belongs(root, place)):
+        number += 1
+        place = chosen / f"{name} {number}"
+    return place
+
+
+def _empty(folder):
     try:
-        empty = not any(chosen.iterdir())
+        return not any(folder.iterdir())
     except OSError:
-        empty = False
-    return chosen if empty and chosen.name.lower() == name.lower() else chosen / name
+        return False
+
+
+def _whose(root):
+    return f"{platform.node()}: {Path(root).resolve()}"
+
+
+def _belongs(root, copy, ours=None):
+    """Is this a backup of that very folder?"""
+    try:
+        theirs = load(copy)
+    except (RecordError, OSError):
+        theirs = {}
+    try:
+        lines = (copy / BACKUP_OF).read_text(encoding="utf-8", errors="replace").splitlines()
+        if _whose(root) in lines:
+            return True
+    except OSError:
+        pass
+    if not theirs:
+        return _looks_like_copy(root, copy)
+    # The folder may have been moved, or another computer used: then the files tell.
+    try:
+        ours = ours or load(root)
+    except (RecordError, OSError):
+        ours = {}
+    if ours:
+        return any(n in theirs and theirs[n].sha256 == e.sha256 for n, e in ours.items())
+    some = [name for name in walk(root, lambda error: None) if name in theirs][:5]
+    try:
+        return any(digest(root / name) == theirs[name].sha256 for name in some)
+    except OSError:
+        return False
 
 
 def _looks_like_copy(root, chosen):
@@ -111,15 +162,23 @@ def backup(root, copy, thorough=False, progress=None, report=None):
         raise RecordError(
             "your files are inside the folder you chose for the backup. Choose another disk")
     report = report or check(root, progress=progress)
-    record = load(root)
+    record = report.record  # not from the disk: a locked memory card has none
     copy.mkdir(parents=True, exist_ok=True)
     restore_record(copy)
     theirs = load(copy)
+    if theirs and not _belongs(root, copy, record):
+        raise RecordError(
+            f"{copy} holds the backup of another folder. Choose the disk itself, or a new folder")
+    disk = copy.stat().st_dev
     kept_out = {*report.damaged, *report.changed, *report.missing, *report.unreadable}
     done = Backup(report, left_out=sorted(kept_out))
     good = {n: e for n, e in record.items() if n not in kept_out and n not in set(report.online)}
     known = dict(theirs)
     spelled = _spellings(copy) if any(not n.isascii() for n in good) else {}
+    for name in _same_names(copy, good):
+        del good[name]
+        done.failed[name] = "this disk cannot hold it next to a file that has the same name " \
+            "but for capitals"
 
     try:
         todo = {}
@@ -133,28 +192,94 @@ def backup(root, copy, thorough=False, progress=None, report=None):
                 _note(known, copy, name, there, want)
             else:
                 todo[name] = (there, state)
-        _follow_moves(copy, good, theirs, known, todo, done)
+        _follow_moves(copy, good, theirs, known, todo, done, {*kept_out, *report.online})
         need = sum(good[name].size for name in todo)
         free = shutil.disk_usage(copy).free
         if need + SPARE > free:
-            raise NoRoom(f"there is not enough room for the backup: it needs {_size(need)}, "
-                         f"and {_size(max(0, free - SPARE))} is free")
+            old = sum(p.stat().st_size for p in (copy / OLD).rglob("*") if p.is_file())
+            raise NoRoom(
+                f"there is not enough room for the backup: it needs {_size(need)}, "
+                f"and {_size(max(0, free - SPARE))} is free"
+                + (f". Earlier versions of edited files take {_size(old)}. You can delete them: "
+                   f"they are in the hidden folder {OLD} there" if old > need / 2 else ""))
         for number, (name, (there, state)) in enumerate(todo.items(), 1):
             if progress:
                 progress(number)
+            _still_there(copy, disk)
             try:
                 _copy(root, copy, name, good[name], there, state)
                 _note(known, copy, name, copy / name, good[name])
             except OSError as error:
-                done.failed[name] = error.strerror or str(error)
+                _still_there(copy, disk)
+                done.failed[name] = _why(error, good[name].size)
                 continue
             {"new": done.copied, "old": done.updated, "bad": done.healed}[state].append(name)
+        for name in done.left_out:
+            _copy_as_is(root, copy, name, known, done)
     finally:  # also when stopped: what is there is there
         try:
+            _still_there(copy, disk)
             save(copy, known)
-        except OSError as error:
-            done.unsaved = error.strerror or str(error)
+            note = f"stillhere keeps a backup of this folder here:\n{_whose(root)}\n"
+            (copy / BACKUP_OF).write_text(note, encoding="utf-8")
+        except (OSError, Gone) as error:
+            done.unsaved = getattr(error, "strerror", None) or str(error)
     return done
+
+
+def _still_there(copy, disk):
+    """Where a disk was mounted, an ordinary folder may appear once it is pulled out."""
+    try:
+        if copy.stat().st_dev == disk:
+            return
+    except OSError:
+        pass
+    raise Gone("the disk with the backup was pulled out, or stopped answering")
+
+
+def _why(error, size):
+    too_large = size >= 1 << 32 and error.errno in (errno.EINVAL, errno.ENOSPC)
+    if error.errno == errno.EFBIG or too_large:
+        return "it is too large for the way this disk is formatted (FAT32). exFAT can hold it"
+    if error.errno == errno.EINVAL or getattr(error, "winerror", None) == 123:
+        return "this disk does not allow a name like that"
+    if error.errno == errno.ENOSPC:
+        return "the disk is full"
+    return error.strerror or str(error)
+
+
+def _same_names(copy, good):
+    """Names that would land on one another on a disk that ignores capitals."""
+    seen, twice = {}, []
+    for name in sorted(good):
+        plain = unicodedata.normalize("NFC", name).casefold()
+        if plain in seen:
+            twice.append(name)
+        seen.setdefault(plain, name)
+    if not twice:
+        return []
+    probe = copy / f"Probe{PART}"
+    try:
+        probe.touch()
+        return twice if (copy / f"pROBE{PART}").exists() else []
+    except OSError:
+        return []
+    finally:
+        probe.unlink(missing_ok=True)
+
+
+def _copy_as_is(root, copy, name, known, done):
+    """A damaged photo is better than none, but only where the backup has nothing at all."""
+    if name in known or os.path.lexists(copy / name) or not (root / name).is_file():
+        return
+    try:
+        stat = (root / name).stat()
+        now = Entry(digest(root / name), stat.st_size, stat.st_mtime_ns)
+        _copy(root, copy, name, now, copy / name, "new")
+        _note(known, copy, name, copy / name, now)
+    except OSError:
+        return  # it cannot be read any more; it is in the list of what is wrong already
+    done.as_is.append(name)
 
 
 def _size(count):
@@ -203,11 +328,11 @@ def _note(known, copy, name, there, want):
     known[name] = Entry(want.sha256, stat.st_size, stat.st_mtime_ns, want.picture)
 
 
-def _follow_moves(copy, good, theirs, known, todo, done):
+def _follow_moves(copy, good, theirs, known, todo, done, still_wanted):
     """What was moved or renamed here is moved there, instead of being copied again."""
     gone = {}
     for name, entry in theirs.items():
-        if name not in good:
+        if name not in good and name not in still_wanted:
             gone.setdefault(entry.sha256, name)
     for name in [n for n, (_, state) in todo.items() if state == "new"]:
         before = gone.pop(good[name].sha256, None)
@@ -228,6 +353,11 @@ def _follow_moves(copy, good, theirs, known, todo, done):
 
 def _inside(copy, name):
     target = copy / name
+    parts = Path(name).parts
+    for depth in range(1, len(parts)):  # a file may sit where a folder should be now
+        above = copy.joinpath(*parts[:depth])
+        if above.is_file():
+            _keep(copy, above)
     target.parent.mkdir(parents=True, exist_ok=True)
     if not target.parent.resolve().is_relative_to(copy.resolve()):
         raise OSError("a link leads out of the backup")
@@ -247,13 +377,15 @@ def _copy(root, copy, name, want, there, state):
             os.fsync(out.fileno())
         if seen.hexdigest() != want.sha256:
             raise OSError("it changed while it was being copied")
-        os.utime(temp, ns=(want.mtime_ns, want.mtime_ns))
+        set_date(temp, want.mtime_ns)
         if _read_back(temp) != want.sha256:
             raise OSError("the copy did not turn out the same. Is that disk failing?")
         if state == "bad":
             _move_aside(copy, there.relative_to(copy).as_posix())
         elif state == "old":
             _keep(copy, there)
+        elif target.is_dir():  # the other way round: a folder where the file should be
+            _keep(copy, target)
         os.replace(temp, target)
     finally:
         temp.unlink(missing_ok=True)

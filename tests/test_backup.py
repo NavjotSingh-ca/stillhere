@@ -298,3 +298,127 @@ def test_a_record_from_before_learns_the_pictures_by_itself(tmp_path):
     assert not load(tmp_path)["a.jpg"].picture
     check(tmp_path)
     assert load(tmp_path)["a.jpg"].picture
+
+
+def test_an_already_broken_photo_is_better_than_none(root, tmp_path):
+    (root / "b.pdf").write_bytes(b"not a pdf")
+    copy = tmp_path / "b"
+    done = backup(root, copy)
+    assert (done.left_out, done.as_is) == (["b.pdf"], ["b.pdf"])
+    assert (copy / "b.pdf").read_bytes() == b"not a pdf"
+    assert backup(root, copy).as_is == []  # once is enough
+    (root / "b.pdf").write_bytes(b"%PDF-1.4 whole again %%EOF")
+    assert backup(root, copy).updated == ["b.pdf"]
+    assert len(list((copy / OLD).rglob("b.pdf"))) == 1
+
+
+def test_a_damaged_file_that_the_backup_never_had(root, tmp_path):
+    check(root)
+    ruin(root / "a.txt")
+    copy = tmp_path / "b"
+    assert backup(root, copy).as_is == ["a.txt"]
+    assert repair(root, copy) == ([], ["a.txt"])  # never mistaken for a good copy
+
+
+def test_a_locked_memory_card_is_copied_all_the_same(root, tmp_path, monkeypatch):
+    real = core.save
+
+    def locked(folder, record):
+        if folder == root:
+            raise OSError(30, "Read-only file system")
+        real(folder, record)
+
+    monkeypatch.setattr(core, "save", locked)
+    done = backup(root, tmp_path / "b")
+    assert len(done.copied) == 4 and files(tmp_path / "b") == files(root)
+    assert place(root, tmp_path / "b") == tmp_path / "b"
+
+
+def test_two_folders_with_the_same_name_do_not_share_a_backup(tmp_path):
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    homes = [tmp_path / n / "Photos" for n in ("one", "two", "three")]
+    for home in homes:
+        home.mkdir(parents=True)
+        (home / "IMG_1.txt").write_text(f"{home.parent.name:9}")
+        backup(home, place(home, usb))
+    for home, name in zip(homes, ("Photos", "Photos 2", "Photos 3"), strict=True):
+        assert place(home, usb) == usb / name
+        assert files(usb / name) == files(home)
+    with pytest.raises(RecordError, match="another folder"):
+        backup(homes[0], usb / "Photos 2")
+    # On a new computer, or in a new place, the files tell whose it is.
+    homes[0].rename(tmp_path / "Photos")
+    assert place(tmp_path / "Photos", usb) == usb / "Photos"
+
+
+def test_a_file_and_a_folder_trade_places(root, copy):
+    shutil.rmtree(root / "2019")
+    (root / "2019").write_text("now a file")
+    (root / "a.txt").unlink()
+    (root / "a.txt").mkdir()
+    (root / "a.txt" / "k.txt").write_text("k")
+    accept(root, ["2019/c.txt", "2019/\u00e9t\u00e9.txt", "a.txt"])
+    before = {p.read_bytes() for p in copy.rglob("*.txt") if p.is_file()}
+    assert not backup(root, copy).failed
+    assert files(copy) == files(root)
+    assert before <= {p.read_bytes() for p in copy.rglob("*.txt") if p.is_file()}
+
+
+def test_a_duplicate_does_not_take_the_place_of_a_damaged_file(root, copy):
+    shutil.copy2(root / "a.txt", root / "again.txt")
+    ruin(root / "a.txt")
+    done = backup(root, copy)
+    assert done.moved == [] and (copy / "a.txt").exists() and (copy / "again.txt").exists()
+
+
+def test_a_disk_pulled_out_leaves_nothing_on_the_wrong_one(root, tmp_path):
+    usb, calls = tmp_path / "usb", []
+    usb.mkdir()
+
+    def pull(number):
+        calls.append(number)
+        if len(calls) == 10:
+            usb.rename(tmp_path / "pulled out")
+
+    with pytest.raises(module.Gone):
+        backup(root, usb / "Photos", progress=pull)
+    assert not usb.exists()
+    (tmp_path / "pulled out").rename(usb)
+    assert backup(root, usb / "Photos").total == 4
+
+
+def test_notes_that_macos_leaves_on_a_usb_disk(tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "._a.jpg").write_bytes(b"\0\5\x16\7" + bytes(100))
+    assert check(tmp_path).new == ["a.txt"]
+
+
+def test_an_earlier_version_can_be_brought_back(root, copy):
+    (root / "p.bmp").write_bytes(b"BA" + bytes(100))
+    backup(root, copy)
+    record = load(root)
+    (root / "p.bmp").write_bytes(b"BA" + bytes(200))
+    accept(root, ["p.bmp"])
+    backup(root, copy)
+    core.save(root, record)  # it was not meant after all
+    assert repair(root, copy, include_changed=True) == (["p.bmp"], [])
+    assert len((root / "p.bmp").read_bytes()) == 102
+
+
+@pytest.mark.skipif(os.name == "nt" or os.uname().sysname == "Darwin", reason="ignores capitals")
+def test_names_that_differ_only_in_capitals(root, tmp_path, monkeypatch):
+    (root / "A.txt").write_text("another")
+    assert not backup(root, tmp_path / "b").failed  # this disk can tell them apart
+    monkeypatch.setattr(module, "_same_names", lambda copy, good: ["a.txt"])
+    done = backup(root, tmp_path / "c")
+    assert "capitals" in done.failed["a.txt"] and (tmp_path / "c" / "A.txt").exists()
+
+
+def test_odd_dates_do_not_stop_a_backup(root, tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OverflowError("date out of range")
+
+    monkeypatch.setattr(os, "utime", refuse)
+    assert len(backup(root, tmp_path / "b").copied) == 4
+    assert backup(root, tmp_path / "b").same == 4

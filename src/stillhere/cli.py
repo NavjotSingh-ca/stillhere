@@ -139,6 +139,7 @@ def run_backup(args):
     show("Moved or renamed", done.moved, limit)
     show("Damaged in the backup, now replaced", done.healed, limit)
     show("LEFT OUT: damaged, changed or missing here", done.left_out, sys.maxsize)
+    show("Damaged, but copied because the backup had nothing better", done.as_is, sys.maxsize)
     show("COULD NOT COPY", [f"{n}: {why}" for n, why in done.failed.items()], sys.maxsize)
     if done.report.online:
         print(f"\n{len(done.report.online)} files are only in the cloud, and were not read.")

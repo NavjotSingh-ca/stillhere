@@ -4,6 +4,7 @@ The record is a plain text file so that it can be read without this program:
 one line per file, "sha256  size  mtime_ns  path", tab separated.
 """
 
+import contextlib
 import hashlib
 import os
 import re
@@ -31,6 +32,8 @@ PART = ".stillhere-part"
 LIBRARIES, ORIGINALS = (".photoslibrary", ".photolibrary"), {"originals", "Masters"}
 REMADE = ".lrdata"
 PICTURE = "# picture\t"
+MAC_NOTES = "._"  # macOS puts these next to every file on a disk that is not its own kind
+BACKUP_OF = ".stillhere-backup-of.txt"  # in a backup: which folder it belongs to
 HEADER = "# stillhere 1: sha256, size in bytes, modified (ns since 1970), path\n"
 
 
@@ -75,6 +78,7 @@ class Report:
     moved: list = field(default_factory=list)  # (old, new)
     unchanged: int = 0
     unsaved: str = ""  # why the record could not be written
+    record: dict = field(default_factory=dict, repr=False)  # as it is after this check
 
     @property
     def bad(self):
@@ -100,7 +104,9 @@ def online_only(stat):
 
 def _remade(name):
     """Does a program remake this file by itself, so that nobody needs to keep it?"""
-    folders = name.split("/")[:-1]
+    *folders, last = name.split("/")
+    if last.startswith(MAC_NOTES):
+        return True
     for number, folder in enumerate(folders):
         if folder.endswith(REMADE):
             return True
@@ -116,7 +122,9 @@ def walk(root, on_error):
         if folder.endswith(LIBRARIES):
             dirs[:], files = [d for d in dirs if d in ORIGINALS], []
         for name in sorted(files):
-            if name.startswith(RECORD) or name.endswith(PART) or name.lower() in SKIP_FILES:
+            if name.startswith((RECORD, BACKUP_OF)) or name.endswith(PART):
+                continue
+            if name.lower() in SKIP_FILES or name.startswith(MAC_NOTES):
                 continue
             path = Path(folder, name)
             try:
@@ -298,6 +306,7 @@ def check(root, write=True, progress=None):
         else:
             report.missing.append(name)
 
+    report.record = record
     if write:
         try:
             save(root, record)
@@ -530,8 +539,14 @@ def _put_back(root, name, source, want):
         os.replace(temp, target)
     finally:
         temp.unlink(missing_ok=True)
-    os.utime(target, ns=(want.mtime_ns, want.mtime_ns))
+    set_date(target, want.mtime_ns)
     return True
+
+
+def set_date(path, mtime_ns):
+    """The date is good to have, but some disks cannot hold every date (before 1980, say)."""
+    with contextlib.suppress(OSError, OverflowError, ValueError):
+        os.utime(path, ns=(mtime_ns, mtime_ns))
 
 
 def repair(
@@ -602,7 +617,8 @@ def _find_copy(copies, name, want, by_hash):
             return copy / name
     if not by_hash:  # it may have another name there: list the copies once
         by_hash[None] = []
-        for copy in copies:
+        # The earlier versions that a backup keeps count too.
+        for copy in [*copies, *(c / OLD for c in copies if (c / OLD).is_dir())]:
             for other in walk(copy, lambda error: None):
                 try:
                     size = (copy / other).stat().st_size

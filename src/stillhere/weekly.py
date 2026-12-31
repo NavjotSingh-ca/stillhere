@@ -213,24 +213,26 @@ def _remind(folder, memory, now):
 
 def _save(folder, report, memory, now):
     """Bring the backup up to date. Returns what went wrong, or None."""
-    from .backup import backup
+    from .backup import Gone, backup
     from .core import RECORD, RecordError
 
     copy = backup_of(folder, memory)
     # Only a backup that the user has made before, and only if its disk is here.
     if not (copy and last_backup(folder, memory) and Path(copy, RECORD).exists()):
         return None
-    if report.unsaved:
-        return None
     thorough = now - (_noted("compared", folder, memory) or 0) > MONTH
     try:
         done = backup(folder, copy, thorough, report=report)
+    except Gone:
+        return None
     except RecordError as error:
         return error
     except OSError:  # pulled out in the middle
         return None
+    if done.failed or done.unsaved:
+        return done
     note_backup(folder, memory, now, thorough)
-    return done if done.failed else None
+    return None
 
 
 @contextlib.contextmanager

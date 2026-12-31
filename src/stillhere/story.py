@@ -280,6 +280,19 @@ def saved(done, record, where, same_disk=False, weekly=True):
                      f"The rest of the backup is fine. {text}", ("Try again", "save"),
                      ("Choose another backup\u2026", "backup"), rows)
     lost = [row for row in rows if "repair" in row.can]
+    if done.as_is:
+        text += (f" {many(len(done.as_is), 'file')} went in as {is_are(len(done.as_is))}, because "
+                 "the backup had nothing better.").replace("in as is", "in as it is").replace(
+                 "in as are", "in as they are")
+    if not done.total and not rows:
+        return Story(WARN, "There was nothing to back up", "No files were found in your folder."
+                     + _elsewhere(done.report), ("Check again", "check"),
+                     ("Choose another folder\u2026", "choose"))
+    if set(done.left_out) == set(done.as_is) and rows and not lost:
+        return Story(
+            WARN, f"Backup made. {called([row.name for row in rows])} in it "
+            f"{'needs' if len(rows) == 1 else 'need'} a look", text,
+            ("Back up again", "save"), ("Check again", "check"), rows)
     if rows:
         head = f"Backup made, without {called([row.name for row in rows])}"
         why = ("Damaged or missing files were left out, so that the good copies in your backup "
@@ -307,6 +320,13 @@ def every_week(backed):
 def backup_away(where):
     return Story(WARN, "Your backup is not connected",
                  f"{where}\nConnect that disk and try again.", ("Try again", "again"),
+                 ("Choose another backup\u2026", "backup"))
+
+
+def pulled_out():
+    return Story(WARN, "Your backup disk was pulled out",
+                 "What was copied until then is safe. Connect it again and go on: files that are "
+                 "there already are not copied twice.", ("Go on", "again"),
                  ("Choose another backup\u2026", "backup"))
 
 
