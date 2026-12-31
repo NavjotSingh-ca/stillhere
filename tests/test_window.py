@@ -274,10 +274,13 @@ def test_every_week_by_itself(window, folder, backup, tmp_path, monkeypatch):
     monkeypatch.setattr(weekly, "turn_on", lambda: ["x"])
     monkeypatch.setattr(weekly, "turn_off", lambda: None)
     use(window, folder)
-    window.tile_buttons[0].invoke()
-    until(window, lambda: weekly.folders(memory) == [str(folder)])
-    window.tile_buttons[0].invoke()
-    until(window, lambda: weekly.folders(memory) == [])
+    def press_and_expect(folders):
+        window.tile_buttons[0].invoke()
+        until(window, lambda: str(window.tile_buttons[0]["state"]) == "normal")
+        assert weekly.folders(memory) == folders
+
+    press_and_expect([str(folder)])
+    press_and_expect([])
 
     def refuse():
         raise weekly.CannotSchedule("Move it first")

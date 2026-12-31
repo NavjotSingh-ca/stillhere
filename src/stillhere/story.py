@@ -22,7 +22,7 @@ class Row:
     """One file in the list. `can` holds what may be done about it."""
 
     name: str
-    kind: str  # damaged, missing, changed, unreadable, broken, backup
+    kind: str  # damaged, missing, changed, unreadable, broken, differs, lacks, new, bare
     why: str
     can: tuple = ()
 
@@ -129,12 +129,13 @@ def rows_of(report, record):
             ("repair", "keep") if name in record else ("keep",))
         for name, why in report.damaged.items()
     ]
-    rows += [Row(name, "missing", "is gone", ("repair", "keep")) for name in report.missing]
+    rows += [Row(name, "missing", "this file is gone", ("repair", "keep"))
+             for name in report.missing]
     rows += [
-        Row(name, "unreadable", f"cannot be read ({why})", ("repair",) if name in record else ())
+        Row(name, "unreadable", f"it cannot be read ({why})", ("repair",) if name in record else ())
         for name, why in report.unreadable.items()
     ]
-    rows += [Row(name, "changed", "is different from last time", ("old", "keep"))
+    rows += [Row(name, "changed", "it is not the same as last time", ("old", "keep"))
              for name in report.changed]
     return rows
 
@@ -234,9 +235,9 @@ def repaired(restored, failed, rows, backup=False):
 
 
 def compared(matching, different, missing, unrecorded):
-    rows = [Row(name, "backup", "is different in the backup") for name in different]
-    rows += [Row(name, "backup", "is not in the backup") for name in missing]
-    rows += [Row(name, "backup", "is new since the last check") for name in unrecorded]
+    rows = [Row(name, "differs", "the file in the backup is not the same") for name in different]
+    rows += [Row(name, "lacks", "it is not in the backup") for name in missing]
+    rows += [Row(name, "new", "it is new since the last check") for name in unrecorded]
     if different or missing:
         count = len(different) + len(missing)
         return Story(
@@ -261,7 +262,7 @@ def protected(made, had, failed):
             WARN, f"{many(len(failed), 'file')} could not be protected",
             f"{many(made + had, 'file')} can now be repaired without a backup. The others are "
             "damaged or gone, or there was not enough room.", ("Check my files", "check"), (),
-            [Row(name, "backup", "has no repair data") for name in failed])
+            [Row(name, "bare", "it has no repair data") for name in failed])
     return Story(
         GOOD, "Repair data is ready",
         "Small damage can now be fixed without a backup, and new files are added with each "

@@ -44,7 +44,8 @@ TONES = {  # strong colour, light colour, sign
 }
 KINDS = {
     "damaged": "Damaged", "missing": "Gone", "changed": "Changed", "unreadable": "Cannot be read",
-    "broken": "Does not open", "backup": "Backup",
+    "broken": "Does not open", "differs": "Different there", "lacks": "Not there",
+    "new": "Not checked yet", "bare": "Not protected",
 }
 FINISH = {"repair", "accept", "record"}  # work that is not cut off when the window closes
 
@@ -87,7 +88,7 @@ class Window:
         # Tk counts in dots, and a dot is small on a sharp screen.
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96)
         wide = min(self.px(940), root.winfo_screenwidth() - 40)
-        high = min(self.px(660), root.winfo_screenheight() - 100)
+        high = min(self.px(620), root.winfo_screenheight() - 100)
         root.geometry(f"{wide}x{high}")
         root.minsize(min(self.px(720), wide), min(self.px(520), high))
         self._styles()
@@ -128,10 +129,11 @@ class Window:
         style.theme_use("clam")  # the one theme that takes these colours everywhere
         style.configure(".", background=PAGE, foreground=INK, font=normal, focuscolor=INK)
         style.configure(
-            "TButton", background=CARD, bordercolor="#aab3c0", lightcolor=CARD, darkcolor=CARD,
-            padding=(px(12), px(6)), relief="flat",
+            "TButton", background=CARD, bordercolor="#9aa5b4", lightcolor=CARD, darkcolor=CARD,
+            padding=(px(12), px(6)),
         )
         style.map("TButton", background=[("disabled", PAGE), ("active", "#e8ecf2")],
+                  bordercolor=[("disabled", LINE)],
                   foreground=[("disabled", "#8b95a3")])
         style.configure(
             "Main.TButton", background=BLUE, foreground="#ffffff", bordercolor=BLUE,
@@ -149,6 +151,9 @@ class Window:
                   foreground=[("selected", INK)])
         style.configure("Treeview.Heading", background=PAGE, foreground=QUIET, relief="flat",
                         font=normal, padding=(px(6), px(4)))
+        style.configure("Vertical.TScrollbar", background="#c3cad4", troughcolor=PAGE,
+                        bordercolor=PAGE, lightcolor="#c3cad4", darkcolor="#c3cad4",
+                        arrowcolor=QUIET, gripcount=0)
         style.configure("Horizontal.TProgressbar", background=BLUE, troughcolor="#cfdcf0",
                         bordercolor="#cfdcf0", lightcolor=BLUE, darkcolor=BLUE)
 
@@ -211,7 +216,7 @@ class Window:
         self.tile_buttons = []
         for column, (title, words, label, command) in enumerate((
             ("Every week", "Looks at this folder once a week, and stays quiet unless something "
-             "is wrong.", "Check by itself", self.set_weekly),
+             "is wrong.", "Check it every week", self.set_weekly),
             ("Your backup", "Compares every file with your backup, so that you know it can be "
              "relied on.", "Is my backup complete?", self.verify),
             ("Without a backup", "Makes repair data that can fix small damage. It takes about an "
@@ -220,7 +225,8 @@ class Window:
             self.tiles.columnconfigure(column, weight=1, uniform="tile")
             tile = tk.Frame(self.tiles, background=CARD, highlightthickness=1,
                             highlightbackground=LINE)
-            tile.grid(row=0, column=column, sticky="nsew", padx=(0 if not column else px(12), 0))
+            tile.grid(row=0, column=column, sticky="nsew",
+                      padx=(px(6) * column, px(6) * (2 - column)))
             tile.columnconfigure(0, weight=1)
             tile.rowconfigure(1, weight=1)
             self._label(tile, title, "bold").grid(sticky="ew", padx=px(16), pady=(px(14), px(4)))
@@ -248,8 +254,15 @@ class Window:
         self.tree.column("kind", width=px(130), minwidth=px(90), stretch=False)
         self.tree.grid(row=0, column=0, sticky="nsew")
         bar = ttk.Scrollbar(self.listing, command=self.tree.yview)
-        bar.grid(row=0, column=1, sticky="ns")
-        self.tree.configure(yscrollcommand=bar.set)
+
+        def moved(first, last):  # a bar only if there is something to scroll to
+            if float(first) <= 0 and float(last) >= 1:
+                bar.grid_remove()
+            else:
+                bar.grid(row=0, column=1, sticky="ns")
+            bar.set(first, last)
+
+        self.tree.configure(yscrollcommand=moved)
         self.tree.bind("<<TreeviewSelect>>", lambda event: self.look())
 
         side = tk.Frame(self.listing, background=CARD, highlightthickness=1,
@@ -319,6 +332,7 @@ class Window:
             self.listing.grid()
             self.tree.selection_set("0")
             self.tree.focus("0")
+            self.look()  # macOS does not report a selection made before the list is seen
         else:
             self.listing.grid_remove()
             self.tiles.grid()
@@ -326,11 +340,10 @@ class Window:
 
     def _show_paths(self):
         for what, value in (("folder", self.folder.get()), ("backup", self.backup.get())):
-            none = "Not chosen yet" if what == "folder" else "None. Good to have, not needed"
             gone = value and not Path(value).is_dir()
             self.path_labels[what].configure(
                 text=text(story.short(value, 70)) + ("  (not connected)" if gone else "")
-                if value else none)
+                if value else "Not chosen yet")
             self.path_buttons[what].configure(text="Change\u2026" if value else "Choose\u2026")
         self.weekly.set(self.folder.get() in weekly.folders(self.memory))
 
@@ -535,7 +548,7 @@ class Window:
             self.about.configure(text=f"{len(rows)} files selected")
             return
         self.find.pack(side="left")
-        self.about.configure(text=text(f"{row.name} {row.why}."))
+        self.about.configure(text=text(f"{row.name}\n{row.why[:1].upper()}{row.why[1:]}."))
         for view in self.views:
             self._note(view, "\u2026")
         folder, name = self.folder.get(), row.name
