@@ -36,10 +36,14 @@ jobs:
         run: xvfb-run -a python packaging/smoke.py dist/stillhere
       - name: Try it (macOS)
         if: runner.os == 'macOS'
-        run: python packaging/smoke.py dist/stillhere.app/Contents/MacOS/stillhere
+        run: |
+          python packaging/smoke.py dist/stillhere.app/Contents/MacOS/stillhere
+          python packaging/smoke_weekly.py dist/stillhere.app/Contents/MacOS/stillhere
       - name: Try it (Windows)
         if: runner.os == 'Windows'
-        run: python packaging/smoke.py dist/stillhere.exe
+        run: |
+          python packaging/smoke.py dist/stillhere.exe
+          python packaging/smoke_weekly.py dist/stillhere.exe
       - name: Pack
         shell: bash
         run: |

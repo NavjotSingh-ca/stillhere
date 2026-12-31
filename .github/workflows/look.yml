@@ -30,3 +30,27 @@ jobs:
                   print("SHOT", p.stem, i // 4000, text[i:i + 4000])
           P
         shell: bash
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -q "pyinstaller==6.*" ".[photos]"
+      - run: python -m PyInstaller --log-level WARN --onefile --windowed --name stillhere --collect-submodules PIL packaging/app.py
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a python packaging/smoke.py dist/stillhere
+      - if: runner.os == 'macOS'
+        run: |
+          python packaging/smoke.py dist/stillhere.app/Contents/MacOS/stillhere
+          python packaging/smoke_weekly.py dist/stillhere.app/Contents/MacOS/stillhere
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python packaging/smoke.py dist/stillhere.exe
+          python packaging/smoke_weekly.py dist/stillhere.exe

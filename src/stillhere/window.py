@@ -252,7 +252,7 @@ class Window:
         self.tree = ttk.Treeview(self.listing, columns=("kind",), selectmode="extended")
         self.tree.heading("#0", text="File", anchor="w")
         self.tree.heading("kind", text="What is wrong", anchor="w")
-        self.tree.column("#0", width=px(270), minwidth=px(120))
+        self.tree.column("#0", width=px(150), minwidth=px(100))
         self.tree.column("kind", width=px(130), minwidth=px(90), stretch=False)
         self.tree.grid(row=0, column=0, sticky="nsew")
         bar = ttk.Scrollbar(self.listing, command=self.tree.yview)
