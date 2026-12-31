@@ -6,6 +6,7 @@ so that the window stays alive, and asks before anything that cannot be taken ba
 
 import contextlib
 import ctypes
+import gc
 import queue
 import subprocess
 import sys
@@ -700,3 +701,7 @@ def open_window(found=None):
         window.show_found(*found)
         root.lift()
     root.mainloop()
+    # The weekly check may open another window after this one. What is left of this one
+    # must be cleared up here: Tk stands still if a working thread does it.
+    del window, root
+    gc.collect()

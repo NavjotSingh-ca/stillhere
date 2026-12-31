@@ -1,3 +1,4 @@
+import gc
 import os
 import shutil
 import sys
@@ -27,6 +28,8 @@ def root():
         root.destroy()
     except tk.TclError:
         pass  # the test closed it
+    del root
+    gc.collect()  # as open_window does
 
 
 @pytest.fixture
@@ -45,6 +48,7 @@ def window(root, tmp_path, monkeypatch):
     root.update()
     yield window
     assert not trouble
+    window.__dict__.clear()
 
 
 @pytest.fixture
