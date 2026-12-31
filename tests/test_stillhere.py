@@ -222,7 +222,8 @@ def box(kind, body):
 def test_video_and_sound_cut_short(tmp_path):
     video = box(b"ftyp", b"isom") + box(b"mdat", bytes(100)) + box(b"moov", bytes(20))
     wav = b"RIFF" + (104).to_bytes(4, "little") + b"WAVE" + bytes(100)
-    for name, data in [("a.mp4", video), ("a.heic", video), ("a.wav", wav)]:
+    photo = video.replace(b"moov", b"meta")
+    for name, data in [("a.mp4", video), ("a.heic", photo), ("a.wav", wav)]:
         path = tmp_path / name
         path.write_bytes(data)
         assert problem(path) is None, name

@@ -18,7 +18,9 @@ ZIP_TYPES = {".zip", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub"}
 PIL_TYPES = {".jpg", ".jpeg", ".gif", ".tif", ".tiff", ".webp", ".bmp"}
 BOX_TYPES = {".mp4", ".mov", ".m4v", ".m4a", ".3gp", ".heic", ".heif", ".avif", ".cr3"}
 RIFF_TYPES = {".wav", ".avi"}
+RAW_TYPES = {".cr2", ".nef", ".arw", ".dng", ".orf", ".rw2"}
 CHUNK = 1 << 20
+SECTOR = 512  # the smallest piece that a disk or a memory card loses
 
 # Photos, video and sound: files that people keep and seldom change in place.
 KEEPSAKES = (PIL_TYPES | BOX_TYPES | RIFF_TYPES) | {
@@ -85,8 +87,164 @@ def _pdf(path):
     return None
 
 
+def _emptied(data, start, end):
+    """Did a disk lose whole sectors of data[start:end]?
+
+    A bad sector, or a copy that was cut off, often leaves nothing but zeros (on memory
+    cards: ones), from one sector's edge to another's. Compressed pictures do hold runs
+    of zeros now and then, but those start and stop anywhere.
+    """
+    for filler in (b"\0", b"\xff"):
+        run = filler * SECTOR
+        at = data.find(run, start, end)
+        while at >= 0:
+            stop = at + SECTOR
+            while data.startswith(run, stop) and stop < end:
+                stop += SECTOR
+            while stop < end and data[stop] == filler[0]:
+                stop += 1
+            stop = min(stop, end)
+            edge = -(-at // SECTOR) * SECTOR
+            if edge - at <= 3 and stop - edge >= SECTOR and (stop == end or stop % SECTOR <= 3):
+                return True
+            at = data.find(run, stop, end)
+    return False
+
+
+def _empty_end(path):
+    """Is the last part of a compressed file nothing but zeros, from a sector's edge on?"""
+    size = path.stat().st_size
+    if size < 2 * LONG_END:
+        return False
+    with open(path, "rb") as f:
+        f.seek(size - LONG_END)
+        if f.read(LONG_END).strip(b"\0"):
+            return False
+        # Find where the zeros begin.
+        at = size - LONG_END
+        while at > 0:
+            step = min(at, LONG_END)
+            f.seek(at - step)
+            block = f.read(step).rstrip(b"\0")
+            if block:
+                start = at - step + len(block)
+                return -start % SECTOR <= 3
+            at -= step
+    return True
+
+
+LONG_END = 1 << 16
+
+
+def _jpeg(path):
+    if reason := _picture(path):
+        return reason
+    data = path.read_bytes()
+    at, start = 2, None  # start: where the picture itself begins
+    while at + 2 <= len(data):
+        if data[at] != 0xFF:
+            # Between the parts there is nothing else, but only damage to the picture
+            # itself counts: odd things before it do not hurt.
+            return "a part of the picture is overwritten" if start else None
+        mark = data[at + 1]
+        if mark == 0xFF:
+            at += 1
+            continue
+        if mark == 0xD9:
+            break
+        if start and mark not in PARTS:
+            return "a part of the picture is overwritten"
+        if mark == 0x01 or 0xD0 <= mark <= 0xD7:
+            at += 2
+            continue
+        at += 2 + int.from_bytes(data[at + 2 : at + 4], "big")
+        if mark == 0xDA:
+            start = start or at
+            at = _end_of_scan(data, at)
+    if start and _emptied(data, start, min(at, len(data))):
+        return "a part of the picture is empty"
+    return None
+
+
+# What may follow a piece of picture data: tables, the next piece, notes.
+PARTS = {0xC4, 0xCC, 0xDA, 0xDB, 0xDC, 0xDD, 0xFE, *range(0xE0, 0xF0)}
+
+
+def _end_of_scan(data, at):
+    while (at := data.find(b"\xff", at)) >= 0 and at + 1 < len(data):
+        after = data[at + 1]
+        if after == 0xFF:
+            at += 1
+        elif after == 0 or 0xD0 <= after <= 0xD7:
+            at += 2
+        else:
+            return at
+    return len(data)
+
+
+def _raw(path):
+    """Most raw photos are TIFF files: a list says where each piece of the picture is."""
+    size = path.stat().st_size
+    with open(path, "rb") as f:
+        head = f.read(8)
+        order = {b"II": "<", b"MM": ">"}.get(head[:2])
+        if not head.strip(b"\0"):
+            return "the first part is empty"
+        if not order or struct.unpack(order + "H", head[2:4])[0] == 43:
+            return None  # another kind of raw photo, or one of over 4 GB
+        lists, seen = [struct.unpack(order + "I", head[4:])[0]], set()
+        while lists and len(seen) < 50:
+            at = lists.pop()
+            if at in seen or not at:
+                continue
+            seen.add(at)
+            if at + 2 > size:
+                return "ends too early"
+            f.seek(at)
+            count = struct.unpack(order + "H", f.read(2))[0]
+            entries = f.read(12 * count + 4)
+            if len(entries) < 12 * count:
+                return "ends too early"
+            kinds = [struct.unpack_from(order + "H", entries, n * 12 + 2)[0] for n in range(count)]
+            if any(kind > 18 for kind in kinds):
+                continue  # not a list after all: some cameras point to other things
+            places = {}
+            for number in range(count):
+                tag, kind, many = struct.unpack_from(order + "HHI", entries, number * 12)
+                if tag not in PLACES or kind not in (3, 4, 13) or many > 100_000:
+                    continue
+                form = f"{order}{many}{'H' if kind == 3 else 'I'}"
+                length = struct.calcsize(form)
+                if length <= 4:
+                    places[tag] = struct.unpack_from(form, entries, number * 12 + 8)
+                    continue
+                where = struct.unpack_from(order + "I", entries, number * 12 + 8)[0]
+                f.seek(where)
+                block = f.read(length)
+                if len(block) < length:
+                    return "ends too early"
+                places[tag] = struct.unpack(form, block)
+            lists += places.get(SUBLISTS, ())
+            if len(entries) == 12 * count + 4:
+                lists.append(struct.unpack_from(order + "I", entries, 12 * count)[0])
+            for starts, lengths in PIECES:
+                pairs = zip(places.get(starts, ()), places.get(lengths, ()), strict=False)
+                if any(start < size < start + length for start, length in pairs):
+                    return "ends too early"
+                if any(size <= start < NOWHERE for start in places.get(starts, ())):
+                    return "ends too early"
+    return None
+
+
+SUBLISTS, NOWHERE = 0x014A, 0xFFFFFFFF
+PIECES = ((0x0111, 0x0117), (0x0144, 0x0145), (0x0201, 0x0202))  # strips, tiles, preview
+PLACES = {SUBLISTS, *(tag for pair in PIECES for tag in pair)}
+
+
 def _boxes(path):
     """MP4, MOV and HEIC files are a chain of parts that each state their length."""
+    kinds, pictures = set(), path.suffix.lower() in {".heic", ".heif"}
+    index = {b"meta"} if pictures else {b"moov", b"moof", b"meta"}
     size = path.stat().st_size
     at = 0
     with open(path, "rb") as f:
@@ -95,8 +253,11 @@ def _boxes(path):
             length, kind = struct.unpack(">I4s", f.read(8))
             if at == 0 and kind not in {b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"}:
                 return "does not start like a video or photo of this type"
+            if not kind.strip(b"\0"):  # padding after the last part is common and harmless
+                break
+            kinds.add(kind)
             if length == 0:  # "runs to the end of the file"
-                return None
+                break
             smallest = 8
             if length == 1:
                 extended = f.read(8)
@@ -104,14 +265,22 @@ def _boxes(path):
                     return "ends too early"
                 length, smallest = struct.unpack(">Q", extended)[0], 16
             if length < smallest:
-                # Padding after the last part is common and harmless.
-                if at and not kind.strip(b"\0"):
-                    return None
                 return "has a part with an impossible size"
             if at + length > size:
                 return "ends too early"
+            if pictures and kind == b"mdat" and length <= MOST_AT_ONCE:
+                f.seek(at + smallest)
+                before = (at + smallest) % SECTOR  # keep the edges of the sectors in place
+                if _emptied(b"." * before + f.read(length - smallest), before,
+                            before + length - smallest):
+                    return "a part of the picture is empty"
             at += length
-    return None if at else "ends too early"
+    if not at:
+        return "ends too early"
+    return None if kinds & index else "has lost the part that says what is in it"
+
+
+MOST_AT_ONCE = 1 << 28
 
 
 def _riff(path):
@@ -177,6 +346,10 @@ def can_decode_pictures():
     return True
 
 
+def _nothing(path):
+    return None
+
+
 def problem(path):
     """Return why the file at `path` is broken, or None if nothing was found."""
     path = Path(path)
@@ -189,17 +362,28 @@ def problem(path):
         check = _gzip
     elif ext == ".pdf":
         check = _pdf
+    elif ext in {".jpg", ".jpeg"}:
+        check = _jpeg
     elif ext in PIL_TYPES:
         check = _picture
+    elif ext in RAW_TYPES:
+        check = _raw
     elif ext in BOX_TYPES:
         check = _boxes
     elif ext in RIFF_TYPES:
         check = _riff
+    elif ext in KEEPSAKES:
+        check = _nothing
     else:
         return None
     try:
         if path.stat().st_size == 0:
             return "is empty"
-        return check(path)
+        if reason := check(path):
+            return reason
+        # Black pictures and silence are zeros too, but only where nothing is compressed.
+        if ext in KEEPSAKES - {".bmp", ".tif", ".tiff", ".wav", ".avi"} and _empty_end(path):
+            return "the last part is empty"
+        return None
     except Exception:  # a damaged file can make a parser fail in any way
         return "cannot be read all the way through"
