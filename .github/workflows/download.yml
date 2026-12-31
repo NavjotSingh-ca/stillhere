@@ -4,7 +4,7 @@
 name: download
 on:
   push:
-    branches: [main, better]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -92,7 +92,7 @@ jobs:
   # Lets anyone confirm that a download was built here, from this source:
   #   gh attestation verify stillhere-linux.tar.gz --repo NavjotSingh-ca/stillhere
   publish:
-    if: github.event_name != 'pull_request' && github.ref_name != 'better'
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     permissions:

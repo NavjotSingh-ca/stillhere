@@ -2,67 +2,93 @@
 
 [![tests](https://github.com/NavjotSingh-ca/stillhere/actions/workflows/tests.yml/badge.svg)](https://github.com/NavjotSingh-ca/stillhere/actions/workflows/tests.yml)
 
-**Find out your photos are damaged while you still have a good copy.**
+**A backup that never replaces a good photo with a broken one.**
 
 Files can break without any warning: a failing disk, a bad cable, an interrupted copy.
-You find out years later, after the damaged file has replaced the good one in every
-backup. stillhere looks after the folder you cannot replace. It tells you what broke,
-shows you, and puts it back.
+Most backup programs then copy the broken file over the good one, and you find out years
+later. stillhere looks at your photos first. It tells you what broke, shows you, and puts it
+back. It is free, works without an account, and sends nothing anywhere.
 
 ![stillhere found a damaged photo. It shows the damaged one next to the good one in the backup.](docs/window.png)
 
 ## Get it
 
-**[Download it for Windows, macOS or Linux](https://github.com/NavjotSingh-ca/stillhere/releases/latest)**,
-unpack it and open `stillhere`. It is not signed with a paid certificate, so your computer
-may warn you the first time. `HOW-TO-OPEN.txt` inside says what to do.
+[**Download the latest release**](https://github.com/NavjotSingh-ca/stillhere/releases/latest)
 
-1. Choose your folder and press **Look now**. It learns what your files look like.
-2. Tick **Check it every week**. You hear nothing unless something is wrong.
-3. If a file breaks, press **Bring it back**. It comes from your backup.
+| Your computer | File |
+| --- | --- |
+| Windows | `stillhere-windows-setup.exe` |
+| Mac with an Apple chip (M1 or newer) | `stillhere-mac-apple-silicon.dmg` |
+| Mac with an Intel chip | `stillhere-mac-intel.dmg` |
+| Linux | `stillhere-linux.tar.gz` |
 
-No backup? Press **Make repair data** while your files are healthy. It takes about an
-eighth more room and can fix small damage by itself. It is not a backup: it cannot help
-if the disk dies or is stolen.
+It is not signed with a paid certificate, so your computer will warn you the first time.
+[What to do then](packaging/HOW-TO-OPEN.txt).
+
+1. Choose your photos and press **Look now**.
+2. Press **Make a backup** and choose a USB disk.
+3. Press **Do this every week**. That is all. You hear nothing unless something is wrong.
+
+If a photo breaks, a window opens and shows it. **Bring it back** gets the good one from your
+backup. If a copy in the backup breaks, it is replaced by the good one from your computer.
+
+No backup disk? **Make repair data** takes about an eighth more room and can fix small damage
+by itself. It is not a backup: it cannot help if the disk dies or is stolen.
 
 If you prefer to type: [all commands](docs/commands.md).
 
 ## What it promises
 
 - Checking never changes your files. It adds its own list, `.stillhere.tsv`, to the folder.
-- A file is only ever put back if it is exactly the same as before, down to the last bit.
-- The damaged version is moved to `.stillhere-damaged/`, not deleted.
-- Nothing is sent anywhere. There is no account.
+- A damaged, missing or strangely changed photo is never copied over the one in your backup.
+- Every copy is read again and compared before it counts.
+- A file is only put back if it is exactly the same as before, down to the last bit.
+- Nothing is deleted. Damaged files go to `.stillhere-damaged`, and when you edit a file, the
+  backup keeps the earlier version in `.stillhere-old`.
 
-A test does random harm to a folder and its backup 1,000 times, and checks that nothing is
-lost and that everything the backup still holds comes back.
+Tests do random harm to a folder and its backup, over a thousand times, and check that
+nothing is lost.
 
-## Why not just open the photos?
+## What it notices
 
-Because most damaged photos still open. We flipped one random bit in a JPEG, 1,000 times.
-Only 23 of those times could the file itself show that something was wrong. stillhere
-keeps a fingerprint of every file, and that changes when any bit does.
+**From the first look on:** photos that were already broken. We wiped 512 bytes, the smallest
+piece a disk can lose, inside the picture of real JPEGs from many cameras: 667 of 668 times,
+stillhere noticed. Of 666 real photos, videos and songs it flagged four, and all four really
+are broken.
+
+**From the second look on:** silent damage to any file, even one wrong bit in a photo that
+still opens. It keeps a fingerprint of every file, and that changes when anything does. New
+tags, stars and titles in a JPEG are recognised, and do not worry you.
+
 [All measurements](docs/measurements.md)
 
 ## What it cannot do
 
-- It cannot know about damage from before the first look, unless the file no longer opens.
-- Without a backup it can only repair what you protected, and only so much of each file.
-- It cannot tell whether your backup is on another disk. Keep it on one.
-- Files that a cloud service keeps "online only" are downloaded when they are checked.
-- A photo app that writes tags into your pictures makes them show as changed. An Apple
-  Photos library has not been tried.
-- PDF, video, HEIC and sound files are only checked for a wrong start or a missing end at
-  the first look. After that, the fingerprint shows silent damage to them too.
+- It cannot know of damage from before the first look that the file itself does not show. One
+  wrong bit in a JPEG usually does not show.
+- It cannot look at files that are only in the cloud (OneDrive, iCloud). It says how many, and
+  does not download them.
+- It is not a history of your whole computer. It looks after the folders you choose.
+- It cannot know if two disks are really parts of one. Keep the backup on a separate disk, and
+  best of all in another building.
+- In an Apple Photos library it looks at the originals. This has not been tried on many real
+  libraries yet. macOS may ask you to allow it.
 
-It is new, and has not yet been used on many people's libraries. Keep your backups.
+It is new, and has not yet been used on many people's photos. Do not make it your only copy.
 
 ## Others
 
-If you are at home in a terminal, look at [chkbit](https://github.com/laktak/chkbit) or
-[hashdeep](https://github.com/jessek/hashdeep). For repair data with many more options,
-look at [par2](https://github.com/Parchive/par2cmdline). stillhere is for when you want one
-small window that says in plain words what is wrong and fixes it.
+- [FreeFileSync](https://freefilesync.org/) and similar programs copy folders well, but copy
+  a broken file just as well as a good one.
+- [Bad Peggy](https://www.coderslagoon.com/#/product/badpeggy) finds photos that do not open
+  properly. It keeps no fingerprints, so it cannot notice that a photo changed.
+- [chkbit](https://github.com/laktak/chkbit) and
+  [hashdeep](https://github.com/jessek/hashdeep) keep fingerprints, for people at home in a
+  terminal.
+- [par2](https://github.com/Parchive/par2cmdline) makes repair data with many more options.
+- [Immich](https://immich.app/) is a whole photo server, and checks its own files.
+
+stillhere does the few things a family needs, in one window, in plain words.
 
 ## Help
 

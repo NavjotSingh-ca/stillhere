@@ -2,12 +2,20 @@
 
 ## 0.4.0
 
-- A new window. It says in one line whether your files are fine, shows a damaged photo
+- **Backup.** One button copies what is new to a USB disk or another folder. A damaged file
+  never replaces a good copy, every copy is read again, damaged copies are healed, and
+  earlier versions are kept. (`stillhere backup` in the terminal.)
+- **A new window.** It says in one line whether your files are fine, shows a damaged photo
   next to the good one in your backup, and has one button for what to do next.
-- It can check a folder once a week by itself (`stillhere weekly` in the terminal). It is
-  silent if all is well, and opens the window if not.
+- **Every week by itself.** It checks, and brings your backup up to date if it is connected.
+  It is silent if all is well, and opens the window if not. (`stillhere weekly`)
+- **Sees much more at the first look.** Photos in which a disk lost a sector, films without
+  their index, and raw photos that are cut off are now noticed.
+- **Installers** for Windows and Mac, also for Macs with an Intel chip.
+- Files that only OneDrive or iCloud has are no longer downloaded to be checked.
+- In an Apple Photos library, only the originals are looked at.
+- New tags, stars or titles in a JPEG no longer count as a changed photo.
 - You can bring back, or keep, one file at a time, and stop any work that is going on.
-- "Is my backup complete?" and repairs show how far they are.
 
 ## 0.3.3
 

@@ -103,6 +103,7 @@ def every():
     yield from (story.saved(done, {}, "w"), story.saved(done, {}, "w", True))
     broken = Backup(Report(), failed={"a": "x"})
     yield from (story.saved(full, KNOWN, "w"), story.saved(broken, {}, "w"))
+    yield from (story.every_week(1), story.saved(done, {}, "w", False, False))
     yield from (story.backup_away("w"), story.no_room("no room"), story.welcome(True))
     yield from (story.ready("f", 3, 1, 9e9, 1), story.checked(Report(online=["a"]), {}))
     yield from (story.record_damaged(), story.trouble("x"), story.away("f"))

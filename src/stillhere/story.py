@@ -251,8 +251,9 @@ def _fine(report, first, backup):
         + _elsewhere(report), save, again)
 
 
-def saved(done, record, where, same_disk=False):
-    """After a backup. `done` is what `backup` returned, `where` the folder it is in."""
+def saved(done, record, where, same_disk=False, weekly=True):
+    """After a backup. `done` is what `backup` returned, `where` the folder it is in, and
+    `weekly` whether this already happens every week."""
     rows = rows_of(done.report, record)
     news = []
     if done.copied:
@@ -291,7 +292,16 @@ def saved(done, record, where, same_disk=False):
         text += f" (No list could be saved there: {done.unsaved}.)"
     return Story(WARN if same_disk else GOOD,
                  f"Your backup is up to date: {many(done.total, 'file')}", text,
-                 ("Done", "home"), ("Compare every byte", "heal"))
+                 ("Done", "home") if weekly else ("Do this every week", "weekly"),
+                 ("Compare every byte", "heal"))
+
+
+def every_week(backed):
+    what = "checked, and your backup is brought up to date" if backed else "checked"
+    return Story(GOOD, "Done. You can forget about it now",
+                 f"Once a week this folder is {what}, if its disk is connected. You only hear "
+                 "from stillhere if something needs you. It does not have to be open.",
+                 ("Close stillhere", "close"), ("Check now", "check"))
 
 
 def backup_away(where):

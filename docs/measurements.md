@@ -35,6 +35,26 @@ of 593 were noticed. Most of the misses were TIFFs, and JPEGs where the cut only
 took extra data the camera had added after the picture; the fingerprint record
 catches those. Reproduce with `experiments/real_files.py`.
 
+## Lost sectors, found at the first look
+
+A failing disk or memory card loses whole sectors: 512 or 4096 bytes that come back as
+zeros. Such a photo usually still opens. Every healthy file of two public collections was
+damaged once in each way (`experiments/lost_sectors.py`), and the numbers say how often that
+was noticed without knowing the file from before:
+
+| Type | Files | Cut off | 512 zeros | 4096 zeros | 4096 other bytes | Zeros to the end |
+| --- | --- | --- | --- | --- | --- | --- |
+| jpg | 354 | 344 | 333 | 334 | 334 | 348 |
+| heic, heif | 13 | 13 | 13 | 13 | 0 | 13 |
+| png | 5 | 5 | 5 | 5 | 5 | 5 |
+| Raw photos (arw, cr2, cr3, dng, nef, orf, raf, rw2) | 59 | 45 | 0 | 0 | 0 | 59 |
+| mp4, mov, m4v | 18 | 18 | 0 | 0 | 0 | 17 |
+
+The JPEGs that were missed were nearly all harmed outside the picture itself, in the notes
+that cameras add: of single sectors inside the picture, 667 of 668 were noticed, and outside
+it, 0 of 40. Of the 666 files, four were flagged as they are. All four are broken: two are test files that were
+damaged on purpose, one is cut off, and one cannot be opened as a picture.
+
 ## How much repair data can fix
 
 It uses Reed-Solomon arithmetic, as CDs and

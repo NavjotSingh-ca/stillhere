@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "stillhere"
 version = "0.4.0"
-description = "Find out your photos and documents are damaged while you still have a good copy."
+description = "A backup that never replaces a good photo with a broken one."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

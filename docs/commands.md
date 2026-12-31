@@ -10,6 +10,7 @@ Without `[photos]` it has no dependencies, and only skips opening pictures other
 
 ```sh
 stillhere check FOLDER            # run it before every backup
+stillhere backup FOLDER BACKUP    # copy what is new and healthy, and heal the backup
 stillhere repair FOLDER BACKUP    # bring back damaged or missing files (several backups work)
 stillhere verify FOLDER BACKUP    # is the backup complete and exact?
 stillhere weekly on FOLDER        # check it once a week by itself (also: off, status)
@@ -41,6 +42,8 @@ Restored (1):
 | DAMAGED | Bytes changed but size and date did not, the file became empty, or it fails its own format's check |
 | CHANGED | A photo, video or sound file is different. These are rarely edited in place, so look at it |
 | MISSING | A recorded file is gone (moved and renamed files are recognised) |
+| New tags or notes | Something was written into a JPEG, but the picture is the same. It is recorded as it is now |
+| Only in the cloud | OneDrive, iCloud or a similar service has it. It is not downloaded and not checked |
 | Changed on purpose | Another kind of file was edited normally. It is recorded as it is now |
 
 `repair` leaves CHANGED files alone unless you add `--changed`. `accept` also takes
@@ -48,11 +51,28 @@ a folder name. `accept --all` does not accept a damaged file that could still be
 repaired; that takes its name, or `--damaged-too` (the window asks a second time). Files that the operating system rewrites by itself, such as
 `.DS_Store` and `Thumbs.db`, are ignored.
 
+## How `backup` works
+
+It checks the folder first. Files that are damaged, missing, or photos that changed in a way
+you did not confirm are left out, and it ends with 1. Everything else that is new goes to the
+backup, and each copy is read again. If you name a disk with other things on it, the backup
+goes into a folder of its own there.
+
+A copy with the size and date it was left with is taken to be fine. `--thorough` reads every
+byte, and replaces damaged copies. The weekly check does that once a month. Nothing is
+deleted from the backup: earlier versions go to `.stillhere-old/DATE/`, damaged copies to
+`.stillhere-damaged/`, and files you deleted stay.
+
+The backup has a list of its own, so `stillhere check BACKUP` works too, also on another
+computer.
+
 ## How the weekly check works
 
 Your computer starts `stillhere weekly run` once a day: a task on Windows, a launch agent
 on macOS, a systemd timer (or, without systemd, a login entry) on Linux. If the last check
-is a week old, it checks. If something is wrong, it opens the window. If the folder's disk
-is not connected, it tries again the next day, and after a month it says so.
+is a week old, it checks. If you have made a backup before and its disk is there, that is brought
+up to date as well. If something is wrong, the window opens. If the folder's disk is not
+connected, it tries again the next day, and after a month it says so. It also says so if the
+last backup is two months old.
 `stillhere weekly off` removes all of it. Your choice of folders is kept in
 `~/.stillhere-window.json`.

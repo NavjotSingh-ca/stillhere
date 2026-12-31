@@ -393,6 +393,7 @@ class Window:
         {
             "choose": self.choose, "check": self.check, "stop": self.stop,
             "pictures": lambda: self.use(pictures_folder()), "home": self.home,
+            "close": self.close, "weekly": self.start_weekly,
             "save": self.save, "heal": lambda: self.save(thorough=True),
             "repair": self.repair, "verify": self.verify, "record": self.earlier_record,
             "backup": lambda: self.choose_backup(go_on=True),
@@ -490,7 +491,8 @@ class Window:
                 return story.no_room(str(error))
             weekly.note_check(folder, self.memory)
             weekly.note_backup(folder, self.memory, thorough=thorough)
-            return story.saved(done, load(folder), where, same_disk(folder, where))
+            return story.saved(done, load(folder), where, same_disk(folder, where),
+                               folder in weekly.folders(self.memory))
 
         self.start("save", work, lambda: self.save(thorough))
 
@@ -553,7 +555,12 @@ class Window:
 
         self.start("accept", work, None)
 
-    def set_weekly(self):
+    def start_weekly(self):
+        self.main.configure(state="disabled")
+        self.weekly.set(True)
+        self.set_weekly(say_so=True)
+
+    def set_weekly(self, say_so=False):
         folder, on = self.folder.get(), self.weekly.get()
         self.tile_buttons[0].configure(state="disabled")
 
@@ -564,14 +571,18 @@ class Window:
                 return str(error)
             return ""
 
-        self._aside(work, self._weekly_set)
+        self._aside(work, lambda problem: self._weekly_set(problem, say_so))
 
-    def _weekly_set(self, problem):
+    def _weekly_set(self, problem, say_so):
         if self.job is None:
             self.tile_buttons[0].configure(state="normal")
         self._show_paths()
         if problem:
             messagebox.showinfo("This could not be switched on", problem, parent=self.root)
+        if say_so and self.job is None:
+            self.main.configure(state="normal")
+            if not problem:
+                self.tell(story.every_week(weekly.last_backup(self.folder.get(), self.memory)))
 
     def _keep_weekly_working(self):
         """The program may have been moved since the weekly check was switched on."""

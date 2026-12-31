@@ -1,13 +1,16 @@
-stillhere: find out your files are damaged while you still have a good copy.
+stillhere: a backup that never replaces a good photo with a broken one.
 
-Open the program, choose your folder and press "Look now".
-To have it checked every week by itself, first move the program to where it will stay
-(on a Mac: the Applications folder).
+This program is not signed with a paid certificate, so your computer will warn
+you the first time. Only go on if you got this file from the project's own page:
+https://github.com/NavjotSingh-ca/stillhere
 
-This program is not signed with a paid certificate, so your computer may warn
-you the first time:
+Windows
+  Open stillhere-windows-setup.exe. If it says "Windows protected your PC":
+  More info -> Run anyway. You find stillhere in the Start menu afterwards.
 
-  Windows: "Windows protected your PC" -> More info -> Run anyway.
-  macOS:   open it once, then System Settings -> Privacy & Security -> Open Anyway.
+Mac
+  Open the .dmg file and drag stillhere into Applications. Open it there once.
+  Then: System Settings -> Privacy & Security -> Open Anyway.
 
-Only do that if you got this file from the project's own page.
+Linux
+  Unpack the file, put stillhere where it can stay, and open it.

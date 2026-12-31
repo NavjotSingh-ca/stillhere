@@ -134,7 +134,13 @@ def test_from_the_first_look_to_a_repair(window, folder, monkeypatch, tmp_path):
     assert "same disk" in window.story.text
     assert (usb / "files" / "sub" / "c.txt").exists()
     assert window.backup.get() == str(usb / "files")
+    monkeypatch.setattr(weekly, "turn_on", lambda: ["x"])
+    monkeypatch.setattr(weekly, "command", lambda: ["x"])
+    assert window.main["text"] == "Do this every week"
     window.main.invoke()
+    until(window, lambda: window.story.headline.startswith("Done."))
+    assert weekly.folders(tmp_path / "memory.json") == [str(folder)] and window.weekly.get()
+    window.home()
     assert "Last backup just now" in window.story.text
 
     good = (folder / "a.txt").read_bytes()
