@@ -7,154 +7,323 @@ import pytest
 
 tk = pytest.importorskip("tkinter")
 
-from stillhere.core import check  # noqa: E402
-from stillhere.window import Window, run  # noqa: E402
+from stillhere import story, weekly  # noqa: E402
+from stillhere.core import RECORD, check  # noqa: E402
+from stillhere.window import Window  # noqa: E402
 
-needs_screen = pytest.mark.skipif(
+pytestmark = pytest.mark.skipif(
     sys.platform.startswith("linux") and not os.environ.get("DISPLAY"), reason="no screen"
 )
 
 
-def test_run_returns_what_the_terminal_would_show(tmp_path):
-    (tmp_path / "a.txt").write_text("a")
-    assert "Nothing damaged" in run(["check", "--", str(tmp_path)])
-    assert "not a folder" in run(["check", "--", str(tmp_path / "nope")])
+@pytest.fixture
+def root():
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(str(error))
+    yield root
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass  # the test closed it
 
 
-def finish(root, window):
+@pytest.fixture
+def window(root, tmp_path, monkeypatch):
+    # A question nobody expected must fail the test, not wait for an answer.
+    for module, name in (("messagebox", "askyesno"), ("messagebox", "showinfo"),
+                         ("filedialog", "askdirectory")):
+        def unexpected(*args, name=name, **kwargs):
+            raise AssertionError(f"{name}: {args}")
+
+        monkeypatch.setattr(f"tkinter.{module}.{name}", unexpected)
+    # Tk only prints what goes wrong in a callback.
+    monkeypatch.setattr(root, "report_callback_exception", lambda *a: trouble.append(a))
+    trouble = []
+    window = Window(root, memory=tmp_path / "memory.json")
+    root.update()
+    yield window
+    assert not trouble
+
+
+@pytest.fixture
+def folder(tmp_path):
+    folder = tmp_path / "files"
+    (folder / "sub").mkdir(parents=True)
+    for name in ("a.txt", "b.txt", "sub/c.txt"):
+        (folder / name).write_text(f"{name} " * 100)
+    return folder
+
+
+@pytest.fixture
+def backup(folder, tmp_path):
+    check(folder)
+    return shutil.copytree(folder, tmp_path / "backup")
+
+
+def ruin(path):
+    """Damage as a disk does it: the bytes change, the date does not."""
+    stat = path.stat()
+    path.write_bytes(b"RUINED" + path.read_bytes()[6:])
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
+def finish(window):
     end = time.time() + 20
-    while str(window.buttons[0]["state"]) == "disabled":
+    window.root.update()
+    while window.job:
+        assert time.time() < end, window.story
+        window.root.update()
+        time.sleep(0.01)
+    window.root.update()
+    return window.story
+
+
+def until(window, true):
+    end = time.time() + 20
+    while not true():
         assert time.time() < end
-        root.update()
-        time.sleep(0.02)
-    return window.output.get("1.0", "end")
+        window.root.update()
+        time.sleep(0.01)
 
 
-@needs_screen
-def test_check_verify_and_repair_with_buttons(tmp_path):
-    folder, backup = tmp_path / "files", tmp_path / "backup"
-    folder.mkdir()
-    (folder / "a.txt").write_text("a")
-    check(folder)
-    shutil.copytree(folder, backup)
+def use(window, folder, backup=""):
+    window.folder.set(str(folder))
+    window.backup.set(str(backup))
+    window.home()
+
+
+def answer(monkeypatch, name, value, asked=None):
+    def reply(*args, **kwargs):
+        if asked is not None:
+            asked.append(args)
+        return value
+
+    module = "filedialog" if name == "askdirectory" else "messagebox"
+    monkeypatch.setattr(f"tkinter.{module}.{name}", reply)
+
+
+def test_from_the_first_look_to_a_repair(window, folder, monkeypatch, tmp_path):
+    assert window.main["text"].startswith("Choose my folder")
+    answer(monkeypatch, "askdirectory", str(folder))
+    window.main.invoke()
+    assert window.main["text"] == "Look now"
+    window.main.invoke()
+    assert finish(window).tone == story.GOOD and "3 files" in window.story.headline
+    assert window.tiles.winfo_ismapped() and not window.listing.winfo_ismapped()
+
+    backup = shutil.copytree(folder, tmp_path / "backup")
+    good = (folder / "a.txt").read_bytes()
+    ruin(folder / "a.txt")
+    (folder / "sub/c.txt").unlink()
+    window.main.invoke()
+    assert finish(window).tone == story.BAD
+    assert window.listing.winfo_ismapped() and not window.tiles.winfo_ismapped()
+    assert window.tree.get_children() == ("0", "1")
+
+    # No backup is chosen yet, so the button asks for it and then goes on.
+    answer(monkeypatch, "askdirectory", str(backup))
+    window.main.invoke()
+    assert finish(window).headline == "2 files are back, exactly as before"
+    assert (folder / "a.txt").read_bytes() == good and (folder / "sub/c.txt").exists()
+    assert window.tiles.winfo_ismapped()
+
+
+def test_one_file_at_a_time(window, folder, backup):
+    use(window, folder, backup)
+    ruin(folder / "a.txt")
+    ruin(folder / "b.txt")
+    window.check()
+    finish(window)
+    window.tree.selection_set("1")
+    window.root.update()
+    assert window.fix["text"] == "Bring it back"
+    window.fix.invoke()
+    said = finish(window)
+    assert [row.name for row in said.rows] == ["a.txt"] and said.tone == story.WARN
+    assert (folder / "b.txt").read_bytes() == (backup / "b.txt").read_bytes()
+    assert (folder / "a.txt").read_bytes().startswith(b"RUINED")
+
+
+def test_a_damaged_file_is_kept_only_after_a_yes(window, folder, backup, monkeypatch):
+    use(window, folder, backup)
+    ruin(folder / "a.txt")
+    window.check()
+    finish(window)
+    asked = []
+    answer(monkeypatch, "askyesno", False, asked)
+    window.keep.invoke()
+    assert window.job is None and "cannot be repaired" in asked[0][1]
+    assert check(folder, write=False).damaged
+    answer(monkeypatch, "askyesno", True)
+    window.keep.invoke()
+    assert finish(window).tone == story.GOOD
+    assert not check(folder, write=False).bad
+
+
+def test_several_files_are_forgotten_together(window, folder, backup, monkeypatch):
+    use(window, folder, backup)
     (folder / "a.txt").unlink()
-    try:
-        root = tk.Tk()
-    except tk.TclError as error:
-        pytest.skip(str(error))
-    try:
-        window = Window(root, memory=tmp_path / "memory.json")
-        window.verify()
-        assert "Choose your files folder first" in window.output.get("1.0", "end")
-        window.folder.set(str(folder))
-        window.backup.set(str(backup))
-        window.check()
-        said = finish(root, window)
-        assert "MISSING" in said
-        assert 'press "Repair"' in said and "stillhere repair" not in said
-        window.repair()
-        assert "Restored" in finish(root, window)
-        window.verify()
-        assert "1 files in the copy match" in finish(root, window)
-        again = Window(tk.Toplevel(root), memory=tmp_path / "memory.json")
-        assert (again.folder.get(), again.backup.get()) == (str(folder), str(backup))
-    finally:
-        root.destroy()
+    (folder / "b.txt").unlink()
+    window.check()
+    finish(window)
+    assert window.keep["text"] == "Forget it"
+    window.tree.selection_set("0", "1")
+    window.root.update()
+    assert window.fix["text"] == "Bring 2 back" and window.keep["text"] == "Keep 2 as now"
+    answer(monkeypatch, "askyesno", True)
+    window.keep.invoke()
+    assert finish(window).tone == story.GOOD
 
 
-def test_progress_reaches_the_window(tmp_path):
-    (tmp_path / "a.txt").write_text("a")
-    (tmp_path / "b.txt").write_text("b")
-    seen = []
-    run(["check", "--", str(tmp_path)], progress=seen.append)
-    assert seen == [1, 2]
+def test_is_my_backup_complete(window, folder, backup, monkeypatch):
+    use(window, folder)
+    answer(monkeypatch, "askdirectory", str(backup))
+    window.verify()
+    assert finish(window).headline == "Your backup is complete"
+    (backup / "a.txt").unlink()
+    window.verify()
+    assert finish(window).tone == story.WARN and window.story.rows[0].name == "a.txt"
+    assert not window.fix.winfo_ismapped() and not window.keep.winfo_ismapped()
 
 
-@needs_screen
-def test_the_window_asks_twice_before_giving_up_on_damage(tmp_path, monkeypatch):
-    folder = tmp_path / "files"
-    folder.mkdir()
-    (folder / "a.txt").write_text("abc")
+def test_the_folder_itself_is_no_backup(window, folder, backup):
+    use(window, folder, folder)
+    window.verify()
+    assert finish(window).headline == "That backup cannot be used"
+    assert window.main["text"].startswith("Choose another backup")
+
+
+def test_repair_data_instead_of_a_backup(window, folder):
+    use(window, folder)
+    good = (folder / "a.txt").read_bytes()
+    window.protect()
+    assert finish(window).headline == "Repair data is ready"
+    ruin(folder / "a.txt")
+    window.check()
+    finish(window)
+    window.main.invoke()
+    assert finish(window).tone == story.GOOD
+    assert (folder / "a.txt").read_bytes() == good
+
+
+def test_stop_leaves_everything_as_it_was(window, folder, monkeypatch):
+    use(window, folder)
+    real = window.count
+
+    def slow(looked):
+        time.sleep(0.2)
+        real(looked)
+
+    monkeypatch.setattr(window, "count", slow)
+    window.check()
+    assert window.main["text"] == "Stop"
+    assert str(window.path_buttons["folder"]["state"]) == "disabled"
+    window.main.invoke()
+    assert finish(window).headline == "Stopped"
+    assert not (folder / RECORD).exists()
+    assert str(window.path_buttons["folder"]["state"]) == "normal"
+
+
+def test_a_damaged_list_and_a_missing_disk(window, folder, backup, tmp_path):
+    (folder / RECORD).write_text("junk")
+    use(window, folder)
+    assert window.story.headline == "My own list of your files is damaged"
+    window.main.invoke()
+    assert finish(window).main == ("Look now", "check")
+    folder.rename(tmp_path / "unplugged")
+    window.check()
+    assert window.story.headline == "This folder is not here"
+    (tmp_path / "unplugged").rename(folder)
+    window.main.invoke()
+    assert finish(window).tone == story.GOOD
+
+
+def test_pictures_are_shown_side_by_side(window, folder, tmp_path):
+    Image = pytest.importorskip("PIL.Image")
+    Image.effect_noise((640, 480), 60).convert("RGB").save(folder / "p.jpg")
     check(folder)
-    stat = (folder / "a.txt").stat()
-    (folder / "a.txt").write_text("abd")
-    os.utime(folder / "a.txt", ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    answers, asked = [True, False], []
-
-    def ask(title, *args, **kwargs):
-        asked.append(title)
-        return answers.pop(0)
-
-    monkeypatch.setattr("tkinter.messagebox.askyesno", ask)
-    try:
-        root = tk.Tk()
-    except tk.TclError as error:
-        pytest.skip(str(error))
-    try:
-        window = Window(root, memory=tmp_path / "memory.json")
-        window.folder.set(str(folder))
-        window.accept()
-        assert "look damaged" in finish(root, window)
-        assert asked == ["Are you sure?", "Damaged files"]
-    finally:
-        root.destroy()
-    assert "DAMAGED" in run(["check", "--", str(folder)])
+    backup = shutil.copytree(folder, tmp_path / "backup")
+    data = (folder / "p.jpg").read_bytes()
+    (folder / "p.jpg").write_bytes(data[: len(data) // 2])
+    use(window, folder, backup)
+    window.check()
+    assert finish(window).headline == "1 photo is damaged"
+    until(window, lambda: len(window.pictures) == 2)
+    (folder / "p.jpg").unlink()
+    window.look()
+    until(window, lambda: len(window.pictures) == 1)
+    assert window.views[0].itemcget("all", "text") == "Gone"
 
 
-@needs_screen
-def test_protect_then_repair_with_no_backup(tmp_path):
-    folder = tmp_path / "files"
+def test_it_remembers_the_folders_and_the_last_check(window, folder, backup, root, tmp_path,
+                                                     monkeypatch):
+    for chosen, choose in ((folder, window.choose), (backup, window.choose_backup)):
+        answer(monkeypatch, "askdirectory", str(chosen))
+        choose()
+    window.check()
+    finish(window)
+    again = Window(tk.Toplevel(root), memory=tmp_path / "memory.json")
+    assert (again.folder.get(), again.backup.get()) == (str(folder), str(backup))
+    assert "Last checked just now" in again.story.text
+
+
+def test_every_week_by_itself(window, folder, backup, tmp_path, monkeypatch):
+    memory = tmp_path / "memory.json"
+    monkeypatch.setattr(weekly, "turn_on", lambda: ["x"])
+    monkeypatch.setattr(weekly, "turn_off", lambda: None)
+    use(window, folder)
+    window.tile_buttons[0].invoke()
+    until(window, lambda: weekly.folders(memory) == [str(folder)])
+    window.tile_buttons[0].invoke()
+    until(window, lambda: weekly.folders(memory) == [])
+
+    def refuse():
+        raise weekly.CannotSchedule("Move it first")
+
+    monkeypatch.setattr(weekly, "turn_on", refuse)
+    asked = []
+    answer(monkeypatch, "showinfo", "ok", asked)
+    window.tile_buttons[0].invoke()
+    until(window, lambda: asked)
+    assert "Move it first" in asked[0] and not window.weekly.get()
+
+
+def test_the_weekly_check_opens_with_what_it_found(window, folder, backup):
+    ruin(folder / "a.txt")
+    window.show_found(str(folder), check(folder))
+    assert window.story.tone == story.BAD and window.rows[0].name == "a.txt"
+    (folder / RECORD).write_text("junk")
+    window.show_found(str(folder), None)
+    assert window.story.headline == "My own list of your files is damaged"
+
+
+def test_closing_waits_until_files_are_back(window, folder, backup):
+    use(window, folder, backup)
+    ruin(folder / "a.txt")
+    window.repair()
+    window.close()
+    until(window, lambda: (folder / "a.txt").read_bytes() == (backup / "a.txt").read_bytes()
+          if (folder / "a.txt").exists() else False)
+    end = time.time() + 20
+    with pytest.raises(tk.TclError):
+        while time.time() < end:
+            window.root.update()
+            window.root.winfo_exists()
+            time.sleep(0.01)
+
+
+def test_a_name_that_is_not_text(window, tmp_path):
+    if sys.platform != "linux":
+        pytest.skip("such names exist only on Linux")
+    folder = tmp_path / "odd"
     folder.mkdir()
-    (folder / "a.txt").write_text("hello " * 100)
-    try:
-        root = tk.Tk()
-    except tk.TclError as error:
-        pytest.skip(str(error))
-    try:
-        window = Window(root, memory=tmp_path / "memory.json")
-        window.folder.set(str(folder))
-        window.repair()
-        assert "Choose your backup first" in window.output.get("1.0", "end")
-        window.protect()
-        assert "Repair data made for 1" in finish(root, window)
-        (folder / "a.txt").write_text("")
-        window.repair()
-        assert "Restored" in finish(root, window)
-    finally:
-        root.destroy()
-    assert (folder / "a.txt").read_text() == "hello " * 100
-
-
-def test_the_window_never_talks_about_commands(tmp_path):
-    folder = tmp_path / "files"
-    folder.mkdir()
-    for command in (["verify", "--", str(folder), str(tmp_path)], ["accept", "--all", "--",
-                    str(folder)]):
-        said = run(command)
-        assert 'Press "Check" first' in said and "stillhere check" not in said
-    said = run(["check", "--", str(tmp_path / "unplugged")])
-    assert "is that connected?" in said and "usage:" not in said
-
-
-@needs_screen
-def test_the_window_offers_to_carry_on_after_a_damaged_record(tmp_path, monkeypatch):
-    folder = tmp_path / "files"
-    folder.mkdir()
-    (folder / "a.txt").write_text("a")
+    bad = os.fsencode(str(folder)) + b"/a\xff.txt"
+    with open(bad, "w") as f:
+        f.write("x")
     check(folder)
-    (folder / ".stillhere.tsv").write_text("junk")
-    monkeypatch.setattr("tkinter.messagebox.askyesno", lambda *a, **k: True)
-    try:
-        root = tk.Tk()
-    except tk.TclError as error:
-        pytest.skip(str(error))
-    try:
-        window = Window(root, memory=tmp_path / "memory.json")
-        window.folder.set(str(folder))
-        window.check()
-        finish(root, window)
-        assert "set aside" in finish(root, window)
-    finally:
-        root.destroy()
-    assert "Nothing damaged" in run(["check", "--", str(folder)])
-    assert (folder / ".stillhere.tsv.damaged").read_text() == "junk"
+    os.unlink(bad)
+    use(window, folder)
+    window.check()
+    assert finish(window).rows[0].kind == "missing"

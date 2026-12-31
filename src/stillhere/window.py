@@ -1,223 +1,689 @@
-"""A small window for people who would rather not type commands.
+"""The window: one answer, one button, and the pictures it is about.
 
-It runs the same commands as the terminal and shows the same words.
+`story` decides what is said and offered. This file draws it, runs the work on the side
+so that the window stays alive, and asks before anything that cannot be taken back.
 """
 
 import contextlib
 import ctypes
-import io
-import json
 import queue
+import subprocess
 import sys
 import threading
 import tkinter as tk
+import unicodedata
 from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext
+from tkinter import filedialog, font, messagebox, ttk
 
-from .cli import LEFT_DAMAGED, main
-from .core import protection
+from . import story, weekly
+from .core import (
+    RECORD,
+    DamagedRecord,
+    NoRecord,
+    RecordError,
+    Report,
+    accept,
+    check,
+    load,
+    protect,
+    protection,
+    repair,
+    restore_record,
+    verify,
+)
+from .pictures import small
 
-WELCOME = """1. Choose the folder with your photos or documents.
-2. Press "Check". Do this before every backup.
-3. If something is damaged, choose your backup and press "Repair".
-
-No backup, or want a second safety net? Press "Make repair data" while your files
-are healthy. It takes about an eighth more room, and lets "Repair" fix damaged
-spots by itself. It is not a backup: it cannot help if the whole disk is lost.
-
-Checking never changes your files. Nothing is sent over the internet.
-"""
-
-
-HOW_TO_FIX = """Do not copy this folder over your backup yet.
-To bring files back, press "Repair" (choose your backup first, if you have one).
-If you made these changes yourself, press "Those changes were on purpose"."""
-
-
-WORDS = {
-    "first": 'Press "Check" first.',
-    "damaged record": "Nothing has been changed yet.",
+PAGE, CARD, INK, QUIET, LINE = "#f4f5f7", "#ffffff", "#1c2430", "#566173", "#d5dae1"
+BLUE = "#2457a6"
+TONES = {  # strong colour, light colour, sign
+    story.CALM: (BLUE, "#e9f0fa", "i"),
+    story.BUSY: (BLUE, "#e9f0fa", "\u2026"),
+    story.GOOD: ("#1b7743", "#e6f4ec", "\u2713"),
+    story.WARN: ("#8f5a00", "#fdf2da", "!"),
+    story.BAD: ("#b0261e", "#fcebea", "!"),
 }
+KINDS = {
+    "damaged": "Damaged", "missing": "Gone", "changed": "Changed", "unreadable": "Cannot be read",
+    "broken": "Does not open", "backup": "Backup",
+}
+FINISH = {"repair", "accept", "record"}  # work that is not cut off when the window closes
 
 
-WORKING = "Working. A large folder can take a while..."
+class Stopped(Exception):
+    pass
 
 
-def run(arguments, progress=None):
-    """Run one command and return everything it would have printed."""
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-        try:
-            main(arguments, how_to_fix=HOW_TO_FIX, progress=progress, words=WORDS)
-        except SystemExit:
-            pass
-        except Exception as error:  # show it: a window that just stops says nothing
-            print(f"Something went wrong: {error}")
-    # A file name need not be valid text, and the window can only show text.
-    return out.getvalue().encode("utf-8", "backslashreplace").decode("utf-8").strip()
+def text(name):
+    """A file name need not be valid text, and the window can only show text."""
+    return name.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def memory_file():
-    return Path.home() / ".stillhere-window.json"
+def in_backup(backup, name):
+    """Where this file should be in the backup, whichever way its accents are stored."""
+    for form in (name, unicodedata.normalize("NFC", name), unicodedata.normalize("NFD", name)):
+        if (Path(backup) / form).is_file():
+            return Path(backup) / form
+    return None
 
 
 class Window:
     def __init__(self, root, memory=None):
-        self.root = root
-        self.memory = memory or memory_file()
+        self.root, self.memory = root, memory
         self.results = queue.Queue()
-        self.looked = 0
+        self.job = None  # the name of the work that is going on
+        self.stopping = False
+        self.closing = False
+        self.looked = self.known = 0
+        self.again = None
+        self.after_backup = "repair"
+        self.rows = []
+        self.shown = 0  # counts previews, so that a late one is not put in the wrong place
+        self.pictures = []  # Tk forgets a picture that nobody holds
+        self.story = None
+
         root.title("stillhere")
-        root.minsize(640, 420)
-        root.columnconfigure(1, weight=1)
-        root.rowconfigure(3, weight=1)
+        root.configure(background=PAGE)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        # Tk counts in dots, and a dot is small on a sharp screen.
+        self.scale = max(1.0, root.winfo_fpixels("1i") / 96)
+        wide = min(self.px(940), root.winfo_screenwidth() - 40)
+        high = min(self.px(660), root.winfo_screenheight() - 100)
+        root.geometry(f"{wide}x{high}")
+        root.minsize(min(self.px(720), wide), min(self.px(520), high))
+        self._styles()
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(2, weight=1)
 
-        self.folder = self._chooser(0, "My files")
-        self.backup = self._chooser(1, "My backup")
+        saved = weekly.recall(memory)
+        self.folder = tk.StringVar(value=self._path(saved.get("folder")))
+        self.backup = tk.StringVar(value=self._path(saved.get("backup")))
+        self.weekly = tk.BooleanVar()
+        self._folders()
+        self._card()
+        self._tiles()
+        self._list()
+        self.home()
+        self._poll()
+        self._keep_weekly_working()
 
-        bar = tk.Frame(root)
-        bar.grid(row=2, column=0, columnspan=3, sticky="w", padx=8, pady=4)
-        self.buttons = []
-        for label, action in [
-            ("Check", self.check),
-            ("Is my backup complete?", self.verify),
-            ("Repair", self.repair),
-            ("Make repair data", self.protect),
-            ("Those changes were on purpose", self.accept),
-        ]:
-            button = tk.Button(bar, text=label, command=action)
-            button.pack(side="left", padx=(0, 8))
-            self.buttons.append(button)
+    # ── Drawing ──
 
-        self.output = scrolledtext.ScrolledText(root, wrap="word", state="disabled")
-        self.output.grid(row=3, column=0, columnspan=3, sticky="nsew", padx=8, pady=(4, 8))
-        self.say(WELCOME)
-        self.recall()
+    def px(self, number):
+        return round(number * self.scale)
 
-    def recall(self):
-        """Fill in the folders used last time."""
+    @staticmethod
+    def _path(saved):
+        return saved if isinstance(saved, str) else ""
+
+    def _styles(self):
+        px = self.px
+        normal = font.nametofont("TkDefaultFont").copy()
+        size = max(10, abs(normal.actual("size")))
+        normal.configure(size=size)
+        self.fonts = {"normal": normal}
+        for name, more, weight in (("big", 8, "bold"), ("bold", 0, "bold"), ("sign", 12, "bold")):
+            self.fonts[name] = normal.copy()
+            self.fonts[name].configure(size=size + more, weight=weight)
+        style = ttk.Style(self.root)
+        style.theme_use("clam")  # the one theme that takes these colours everywhere
+        style.configure(".", background=PAGE, foreground=INK, font=normal, focuscolor=INK)
+        style.configure(
+            "TButton", background=CARD, bordercolor="#aab3c0", lightcolor=CARD, darkcolor=CARD,
+            padding=(px(12), px(6)), relief="flat",
+        )
+        style.map("TButton", background=[("disabled", PAGE), ("active", "#e8ecf2")],
+                  foreground=[("disabled", "#8b95a3")])
+        style.configure(
+            "Main.TButton", background=BLUE, foreground="#ffffff", bordercolor=BLUE,
+            lightcolor=BLUE, darkcolor=BLUE, focuscolor="#ffffff", font=self.fonts["bold"],
+            padding=(px(18), px(9)),
+        )
+        style.map("Main.TButton", background=[("disabled", "#9fb3d1"), ("active", "#1b4687")],
+                  foreground=[("disabled", "#ffffff")])
+        style.configure("Tile.TCheckbutton", background=CARD, foreground=INK,
+                        indicatorsize=px(16), indicatormargin=px(4))
+        style.map("Tile.TCheckbutton", background=[("active", CARD)])
+        style.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=INK,
+                        rowheight=normal.metrics("linespace") + px(12), bordercolor=LINE)
+        style.map("Treeview", background=[("selected", "#d3e2f7")],
+                  foreground=[("selected", INK)])
+        style.configure("Treeview.Heading", background=PAGE, foreground=QUIET, relief="flat",
+                        font=normal, padding=(px(6), px(4)))
+        style.configure("Horizontal.TProgressbar", background=BLUE, troughcolor="#cfdcf0",
+                        bordercolor="#cfdcf0", lightcolor=BLUE, darkcolor=BLUE)
+
+    def _label(self, parent, words="", style="normal", ink=INK, **more):
+        return tk.Label(
+            parent, text=words, font=self.fonts[style], foreground=ink,
+            background=parent["background"], anchor="w", justify="left", **more,
+        )
+
+    def _wrap(self, label, holder, less=0):
+        """Text that breaks its lines where the window ends."""
+        holder.bind(
+            "<Configure>",
+            lambda event: label.configure(wraplength=max(self.px(120), event.width - less)),
+            add="+",
+        )
+
+    def _folders(self):
+        px = self.px
+        box = tk.Frame(self.root, background=PAGE)
+        box.grid(row=0, column=0, sticky="ew", padx=px(20), pady=(px(16), px(6)))
+        box.columnconfigure(1, weight=1)
+        self.path_labels, self.path_buttons = {}, {}
+        for row, (what, title, choose) in enumerate(
+            (("folder", "My files", self.choose), ("backup", "My backup", self.choose_backup))
+        ):
+            self._label(box, title, "bold").grid(row=row, column=0, sticky="w", pady=px(3))
+            shown = self._label(box, ink=QUIET)
+            shown.grid(row=row, column=1, sticky="ew", padx=px(14))
+            button = ttk.Button(box, text="Choose\u2026", command=choose)
+            button.grid(row=row, column=2, pady=px(3))
+            self.path_labels[what], self.path_buttons[what] = shown, button
+
+    def _card(self):
+        px = self.px
+        self.card = tk.Frame(self.root, background=CARD)
+        self.card.grid(row=1, column=0, sticky="ew", padx=px(20), pady=px(8))
+        self.card.columnconfigure(1, weight=1)
+        side = px(46)
+        self.sign = tk.Canvas(self.card, width=side, height=side, highlightthickness=0)
+        self.sign.grid(row=0, column=0, rowspan=2, sticky="n", padx=px(20), pady=px(22))
+        self.headline = self._label(self.card, style="big")
+        self.headline.grid(row=0, column=1, sticky="ew", padx=(0, px(20)), pady=(px(20), px(4)))
+        self.words = self._label(self.card)
+        self.words.grid(row=1, column=1, sticky="ew", padx=(0, px(20)))
+        for label in (self.headline, self.words):
+            self._wrap(label, self.card, px(110))
+        self.progress = ttk.Progressbar(self.card, style="Horizontal.TProgressbar")
+        self.progress.grid(row=2, column=1, sticky="ew", padx=(0, px(20)), pady=(px(12), 0))
+        self.choices = tk.Frame(self.card)
+        self.choices.grid(row=3, column=1, sticky="w", pady=(px(14), px(20)))
+        self.main = ttk.Button(self.choices, style="Main.TButton")
+        self.other = ttk.Button(self.choices)
+        self.main.pack(side="left")
+
+    def _tiles(self):
+        px = self.px
+        self.tiles = tk.Frame(self.root, background=PAGE)
+        self.tiles.grid(row=2, column=0, sticky="new", padx=px(20), pady=(px(4), px(16)))
+        self.tile_buttons = []
+        for column, (title, words, label, command) in enumerate((
+            ("Every week", "Looks at this folder once a week, and stays quiet unless something "
+             "is wrong.", "Check by itself", self.set_weekly),
+            ("Your backup", "Compares every file with your backup, so that you know it can be "
+             "relied on.", "Is my backup complete?", self.verify),
+            ("Without a backup", "Makes repair data that can fix small damage. It takes about an "
+             "eighth more room.", "Make repair data", self.protect),
+        )):
+            self.tiles.columnconfigure(column, weight=1, uniform="tile")
+            tile = tk.Frame(self.tiles, background=CARD, highlightthickness=1,
+                            highlightbackground=LINE)
+            tile.grid(row=0, column=column, sticky="nsew", padx=(0 if not column else px(12), 0))
+            tile.columnconfigure(0, weight=1)
+            tile.rowconfigure(1, weight=1)
+            self._label(tile, title, "bold").grid(sticky="ew", padx=px(16), pady=(px(14), px(4)))
+            about = self._label(tile, words, ink=QUIET)
+            about.grid(sticky="new", padx=px(16))
+            self._wrap(about, tile, px(36))
+            if column:
+                button = ttk.Button(tile, text=label, command=command)
+            else:
+                button = ttk.Checkbutton(tile, text=label, command=command,
+                                         variable=self.weekly, style="Tile.TCheckbutton")
+            button.grid(sticky="w", padx=px(16), pady=px(14))
+            self.tile_buttons.append(button)
+
+    def _list(self):
+        px = self.px
+        self.listing = tk.Frame(self.root, background=PAGE)
+        self.listing.grid(row=2, column=0, sticky="nsew", padx=px(20), pady=(px(4), px(16)))
+        self.listing.rowconfigure(0, weight=1)
+        self.listing.columnconfigure(0, weight=1)
+        self.tree = ttk.Treeview(self.listing, columns=("kind",), selectmode="extended")
+        self.tree.heading("#0", text="File", anchor="w")
+        self.tree.heading("kind", text="What is wrong", anchor="w")
+        self.tree.column("#0", width=px(270), minwidth=px(120))
+        self.tree.column("kind", width=px(130), minwidth=px(90), stretch=False)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        bar = ttk.Scrollbar(self.listing, command=self.tree.yview)
+        bar.grid(row=0, column=1, sticky="ns")
+        self.tree.configure(yscrollcommand=bar.set)
+        self.tree.bind("<<TreeviewSelect>>", lambda event: self.look())
+
+        side = tk.Frame(self.listing, background=CARD, highlightthickness=1,
+                        highlightbackground=LINE)
+        side.grid(row=0, column=2, sticky="nsew", padx=(px(12), 0))
+        self.box = (px(200), px(150))
+        self.views = []
+        for column, title in enumerate(("Now", "In your backup")):
+            self._label(side, title, "bold").grid(
+                row=0, column=column, sticky="w", padx=px(12), pady=(px(10), px(4)))
+            view = tk.Canvas(side, width=self.box[0], height=self.box[1], background=PAGE,
+                             highlightthickness=0)
+            view.grid(row=1, column=column, padx=px(12))
+            self.views.append(view)
+        self.about = self._label(side)
+        self.about.grid(row=2, column=0, columnspan=2, sticky="new", padx=px(12), pady=px(8))
+        self._wrap(self.about, side, px(28))
+        side.rowconfigure(2, weight=1)
+        row = tk.Frame(side, background=CARD)
+        row.grid(row=3, column=0, columnspan=2, sticky="w", padx=px(12), pady=(0, px(12)))
+        self.fix = ttk.Button(row, command=self.fix_these)
+        self.keep = ttk.Button(row, text=story.LABELS["keep"], command=self.keep_these)
+        self.find = ttk.Button(row, text="Show in folder", command=self.show_in_folder)
+
+    def tell(self, said):
+        """Show a story: the card, and below it the list or the three tiles."""
+        self.story = said
+        strong, light, sign = TONES[said.tone]
+        for part in (self.card, self.sign, self.headline, self.words, self.choices):
+            part.configure(background=light)
+        self.sign.delete("all")
+        side = self.px(46)
+        self.sign.create_oval(1, 1, side - 2, side - 2, fill=strong, outline=strong)
+        self.sign.create_text(side // 2, side // 2, text=sign, fill="#ffffff",
+                              font=self.fonts["sign"])
+        self.headline.configure(text=text(said.headline))
+        self.words.configure(text=text(said.text))
+        self.root.title(f"{text(said.headline)} \u2013 stillhere")
+        for button, choice in ((self.main, said.main), (self.other, said.other)):
+            button.pack_forget()
+            if choice:
+                button.configure(text=choice[0], state="normal",
+                                 command=lambda act=choice[1]: self.act(act))
+                button.pack(side="left", padx=(0, self.px(10)))
+        busy = said.tone == story.BUSY
+        if busy:
+            self.progress.grid()
+        else:
+            self.progress.stop()
+            self.progress.grid_remove()
+        for button in (*self.path_buttons.values(), *self.tile_buttons,
+                       self.fix, self.keep, self.find):
+            button.configure(state="disabled" if busy else "normal")
+        for button in self.tile_buttons:
+            if not self.folder.get():
+                button.configure(state="disabled")
+        self._show_paths()
+        if busy:
+            return
+        self.rows = said.rows
+        self.tree.delete(*self.tree.get_children())
+        for number, row in enumerate(said.rows):
+            self.tree.insert("", "end", iid=str(number), text=text(row.name),
+                             values=(KINDS[row.kind],))
+        if said.rows:
+            self.tiles.grid_remove()
+            self.listing.grid()
+            self.tree.selection_set("0")
+            self.tree.focus("0")
+        else:
+            self.listing.grid_remove()
+            self.tiles.grid()
+        self.main.focus_set()
+
+    def _show_paths(self):
+        for what, value in (("folder", self.folder.get()), ("backup", self.backup.get())):
+            none = "Not chosen yet" if what == "folder" else "None. Good to have, not needed"
+            gone = value and not Path(value).is_dir()
+            self.path_labels[what].configure(
+                text=text(story.short(value, 70)) + ("  (not connected)" if gone else "")
+                if value else none)
+            self.path_buttons[what].configure(text="Change\u2026" if value else "Choose\u2026")
+        self.weekly.set(self.folder.get() in weekly.folders(self.memory))
+
+    # ── What the buttons do ──
+
+    def act(self, action):
+        {
+            "choose": self.choose, "check": self.check, "stop": self.stop,
+            "repair": self.repair, "verify": self.verify, "record": self.earlier_record,
+            "backup": lambda: self.choose_backup(go_on=True),
+            "again": lambda: (self.again or self.check)(),
+        }[action]()
+
+    def home(self):
+        folder = self.folder.get()
+        if not folder:
+            return self.tell(story.welcome())
+        if not Path(folder).is_dir():
+            return self.tell(story.away(folder))
         try:
-            saved = json.loads(self.memory.read_text(encoding="utf-8"))
-            self.folder.set(str(saved.get("folder", "")))
-            self.backup.set(str(saved.get("backup", "")))
-        except (OSError, ValueError, AttributeError):
-            pass  # nothing saved yet, or not readable: start empty
+            known = len(load(folder))
+        except DamagedRecord:
+            return self.tell(story.record_damaged())
+        except OSError as error:
+            return self.tell(story.trouble(str(error)))
+        self.known = known
+        self.tell(story.ready(folder, known, weekly.last_check(folder, self.memory)))
 
-    def remember(self, folder, backup):
-        try:
-            self.memory.write_text(
-                json.dumps({"folder": folder, "backup": backup}), encoding="utf-8"
-            )
-        except (OSError, ValueError):
-            pass  # only a convenience
+    def choose(self):
+        chosen = filedialog.askdirectory(
+            parent=self.root, title="The folder with your files", mustexist=True,
+            initialdir=self.folder.get() or str(Path.home()))
+        if chosen:
+            self.folder.set(str(Path(chosen)))
+            weekly.remember(self.memory, folder=self.folder.get())
+            self.home()
 
-    def _chooser(self, row, label):
-        value = tk.StringVar()
-        tk.Label(self.root, text=label).grid(row=row, column=0, sticky="w", padx=8, pady=4)
-        tk.Entry(self.root, textvariable=value).grid(row=row, column=1, sticky="ew")
+    def choose_backup(self, go_on=False):
+        chosen = filedialog.askdirectory(
+            parent=self.root, title="The folder in your backup that holds the same files",
+            mustexist=True, initialdir=self.backup.get() or str(Path.home()))
+        if not chosen:
+            return False
+        self.backup.set(str(Path(chosen)))
+        weekly.remember(self.memory, backup=self.backup.get())
+        self._show_paths()
+        if go_on:
+            self.verify() if self.after_backup == "verify" else self.repair()
+        elif self.rows:
+            self.look()
+        return True
 
-        def choose():
-            chosen = filedialog.askdirectory(title=label, mustexist=True)
-            if chosen:
-                value.set(chosen)
-
-        tk.Button(self.root, text="Choose...", command=choose).grid(row=row, column=2, padx=8)
-        return value
-
-    def say(self, text):
-        self.output.configure(state="normal")
-        self.output.delete("1.0", "end")
-        self.output.insert("end", text)
-        self.output.configure(state="disabled")
+    def has_backup(self):
+        return bool(self.backup.get()) and Path(self.backup.get()).is_dir()
 
     def check(self):
-        self.start("check", needs_backup=False)
-
-    def verify(self):
-        self.start("verify", needs_backup=True)
-
-    def repair(self):
-        folder = self.folder.get().strip()
-        self.start("repair", needs_backup=not (folder and protection(folder)))
-
-    def protect(self):
-        self.start("protect", needs_backup=False)
-
-    def accept(self):
-        if messagebox.askyesno(
-            "Are you sure?",
-            "Everything Check reported will be recorded as correct. Files that are "
-            "gone will be forgotten.\n\nDo this only if you made those changes.",
-        ):
-            self.start("accept", needs_backup=False, extra=["--all"])
-
-    def offer_damaged(self, text):
-        """Ask separately before giving up the chance to repair a file."""
-        if messagebox.askyesno(
-            "Damaged files",
-            "Some files look damaged, so they were not accepted. You can still repair "
-            "them from your backup.\n\nAccept them anyway? Only say Yes if you opened "
-            "them and they are right. After that they cannot be repaired.",
-            default="no",
-            icon="warning",
-        ):
-            self.start("accept", needs_backup=False, extra=["--all", "--damaged-too"])
-
-    def offer_record(self):
-        if messagebox.askyesno(
-            "The record is damaged",
-            "stillhere's own list of your files is damaged. Your files have not been "
-            "touched.\n\nSet it aside and carry on with the earlier one?",
-        ):
-            self.start("restore-record", needs_backup=False)
-
-    def start(self, command, needs_backup, extra=()):
-        folder, backup = self.folder.get().strip(), self.backup.get().strip()
-        if not folder or (needs_backup and not backup):
-            self.say("Choose " + ("your files folder" if not folder else "your backup") + " first.")
-            return
-        if command in ("check", "verify"):
-            extra = ["--all"]
-        # A backup is used by "repair" whenever one is chosen and can be reached.
-        use = needs_backup or (command == "repair" and backup and Path(backup).is_dir())
-        arguments = [command, *extra, "--", folder, *([backup] if use else [])]
-        self.remember(folder, backup)
-        for button in self.buttons:
-            button.configure(state="disabled")
-        self.looked = 0
-        self.say(WORKING)
-        # Reading thousands of files takes time; keep the window alive meanwhile.
+        folder, backup = self.folder.get(), self.has_backup()
 
         def work():
-            self.results.put(run(arguments, self.count))
+            first = not Path(folder, RECORD).exists()
+            report = check(folder, progress=self.count)
+            if not Path(folder).is_dir():  # pulled out in the middle: nothing is known
+                return story.away(folder)
+            percent = protection(folder)
+            if percent and not report.unsaved:
+                protect(folder, percent, self.count, upkeep=False)
+            weekly.note_check(folder, self.memory)
+            return story.checked(report, load(folder), first, backup, bool(percent))
 
-        threading.Thread(target=work, daemon=True).start()
-        self.root.after(100, self.wait)
+        self.start("check", work, self.check)
+
+    def verify(self):
+        self.after_backup = "verify"
+        if not self.has_backup():
+            return self.choose_backup(go_on=True)
+        folder, backup = self.folder.get(), self.backup.get()
+        self.start("verify", lambda: story.compared(*verify(folder, backup, self.count)),
+                   self.verify)
+
+    def repair(self, only=None):
+        self.after_backup = "repair"
+        folder, backup, rows = self.folder.get(), self.backup.get(), self.rows
+        have = self.has_backup()
+        if not have and protection(folder) is None:
+            return self.choose_backup(go_on=True)
+
+        def work():
+            restored, failed = repair(folder, [backup] if have else [], only=only,
+                                      progress=self.count)
+            return story.repaired(restored, failed, rows, have)
+
+        self.start("repair", work, lambda: self.repair(only))
+
+    def protect(self):
+        folder = self.folder.get()
+
+        def work():
+            if not load(folder):
+                check(folder, progress=self.count)  # the first look comes first
+            return story.protected(*protect(folder, progress=self.count))
+
+        self.start("protect", work, self.protect)
+
+    def earlier_record(self):
+        folder = self.folder.get()
+
+        def work():
+            restore_record(folder)
+            return story.ready(folder, len(load(folder)))
+
+        self.start("record", work, self.earlier_record)
+
+    def fix_these(self):
+        self.repair([r.name for r in self.selected() if "repair" in r.can or "old" in r.can])
+
+    def keep_these(self):
+        rows = [row for row in self.selected() if "keep" in row.can]
+        question = story.sure(rows)
+        if question and not messagebox.askyesno(
+            question[0], question[1], parent=self.root, icon="warning", default="no"
+        ):
+            return
+        folder, names, all_rows = self.folder.get(), [row.name for row in rows], self.rows
+
+        def work():
+            accept(folder, names)
+            return story.accepted(all_rows, names)
+
+        self.start("accept", work, None)
+
+    def set_weekly(self):
+        folder, on = self.folder.get(), self.weekly.get()
+        self.tile_buttons[0].configure(state="disabled")
+
+        def work():
+            try:
+                weekly.add(folder, self.memory) if on else weekly.drop(folder, self.memory)
+            except weekly.CannotSchedule as error:
+                return str(error)
+            return ""
+
+        self._aside(work, self._weekly_set)
+
+    def _weekly_set(self, problem):
+        if self.job is None:
+            self.tile_buttons[0].configure(state="normal")
+        self._show_paths()
+        if problem:
+            messagebox.showinfo("This could not be switched on", problem, parent=self.root)
+
+    def _keep_weekly_working(self):
+        """The program may have been moved since the weekly check was switched on."""
+        if weekly.folders(self.memory):
+            self._aside(lambda: weekly.follow(self.memory), lambda _: None)
+
+    def show_in_folder(self):
+        rows = self.selected()
+        path = Path(self.folder.get(), rows[0].name) if rows else Path(self.folder.get())
+        while not path.exists() and path != path.parent:
+            path = path.parent
+        with contextlib.suppress(OSError):
+            if sys.platform == "win32":
+                subprocess.Popen(f'explorer /select,"{path}"')
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", str(path)])
+            else:
+                subprocess.Popen(["xdg-open", str(path if path.is_dir() else path.parent)])
+
+    # ── The list and the pictures ──
+
+    def selected(self):
+        return [self.rows[int(number)] for number in self.tree.selection()
+                if int(number) < len(self.rows)]
+
+    def look(self):
+        """Show the chosen file as it is now and as it is in the backup."""
+        rows = self.selected()
+        self.shown += 1
+        self.pictures.clear()
+        for button in (self.fix, self.keep, self.find):
+            button.pack_forget()
+        for view in self.views:
+            view.delete("all")
+        if not rows:
+            self.about.configure(text="")
+            return
+        row = rows[0]
+        fixable = [r for r in rows if "repair" in r.can or "old" in r.can]
+        keepable = [r for r in rows if "keep" in r.can]
+        gap = (0, self.px(8))
+        if fixable:
+            label = story.LABELS["old" if "old" in fixable[0].can else "repair"]
+            if len(fixable) > 1:
+                label = f"Bring {len(fixable)} back"
+            self.fix.configure(text=label)
+            self.fix.pack(side="left", padx=gap)
+        if keepable:
+            one = "Forget it" if keepable[0].kind == "missing" else story.LABELS["keep"]
+            self.keep.configure(text=one if len(keepable) == 1 else f"Keep {len(keepable)} as now")
+            self.keep.pack(side="left", padx=gap)
+        if len(rows) > 1:
+            self.about.configure(text=f"{len(rows)} files selected")
+            return
+        self.find.pack(side="left")
+        self.about.configure(text=text(f"{row.name} {row.why}."))
+        for view in self.views:
+            self._note(view, "\u2026")
+        folder, name = self.folder.get(), row.name
+        backup = self.backup.get() if self.has_backup() else ""
+        size, turn = self.box, self.shown
+
+        def work():
+            now = Path(folder, name)
+            if not now.is_file():
+                left = (None, "Gone")
+            else:
+                left = (small(now, *size), "Cannot be shown")
+            if not backup:
+                return left, (None, "No backup chosen")
+            there = in_backup(backup, name)
+            if there is None:
+                return left, (None, "Not at the same place")
+            return left, (small(there, *size), "It is there, but\ncannot be shown")
+
+        self._aside(work, lambda found: self._put_pictures(turn, found))
+
+    def _put_pictures(self, turn, found):
+        if turn != self.shown:
+            return  # another file was chosen meanwhile
+        for view, (picture, words) in zip(self.views, found, strict=True):
+            view.delete("all")
+            try:
+                image = tk.PhotoImage(data=picture, master=self.root) if picture else None
+            except tk.TclError:
+                image = None
+            if image is None:
+                self._note(view, words)
+            else:
+                self.pictures.append(image)
+                view.create_image(self.box[0] // 2, self.box[1] // 2, image=image)
+
+    def _note(self, view, words):
+        view.delete("all")
+        view.create_text(self.box[0] // 2, self.box[1] // 2, text=words, fill=QUIET,
+                         font=self.fonts["normal"], justify="center", width=self.box[0] - 8)
+
+    # ── Working on the side ──
 
     def count(self, looked):
-        self.looked = looked  # called from the working thread; only stores a number
+        """Called from the working thread, before each file."""
+        self.looked = looked
+        if self.stopping:
+            raise Stopped
 
-    def wait(self):
-        try:
-            text = self.results.get_nowait()
-        except queue.Empty:
-            if self.looked:
-                self.say(f"{WORKING}\n\n{self.looked} files looked at so far.")
-            self.root.after(100, self.wait)
+    def stop(self):
+        self.stopping = True
+        self.main.configure(state="disabled", text="Stopping\u2026")
+
+    def start(self, name, work, again):
+        if self.job:
             return
-        self.say(text or "Done.")
-        for button in self.buttons:
-            button.configure(state="normal")
-        if LEFT_DAMAGED in (text or ""):
-            self.offer_damaged(text)
-        elif WORDS["damaged record"] in (text or ""):
-            self.offer_record()
+        folder = self.folder.get()
+        if not folder:
+            return self.tell(story.welcome())
+        if not Path(folder).is_dir():
+            self.again = again
+            return self.tell(story.away(folder))
+        self.job, self.again, self.stopping, self.looked = name, again, False, 0
+        try:
+            self.known = len(load(folder))
+        except (RecordError, OSError):
+            self.known = 0
+        self.tell(story.working(name))
+        if self.known:
+            self.progress.configure(mode="determinate", maximum=self.known, value=0)
+        else:
+            self.progress.configure(mode="indeterminate")
+            self.progress.start(15)
+
+        def guarded():
+            try:
+                with weekly.one_at_a_time(self.memory) as mine:
+                    if not mine:
+                        return story.trouble("stillhere is already checking, perhaps the weekly "
+                                             "check. Try again in a while.")
+                    return work()
+            except Stopped:
+                return story.stopped()
+            except DamagedRecord:
+                return story.record_damaged()
+            except NoRecord:
+                return story.ready(folder, 0)
+            except RecordError as error:
+                words = str(error)
+                return story.wrong_backup(words[:1].upper() + words[1:] + ".")
+            except Exception as error:  # show it: a window that just stops says nothing
+                return story.trouble(str(error) or type(error).__name__)
+
+        self._aside(guarded, self._finished)
+
+    def _finished(self, said):
+        self.job = None
+        if self.closing:
+            self.root.destroy()
+            return
+        self.tell(said)
+
+    def _aside(self, work, then):
+        threading.Thread(target=lambda: self.results.put((then, work())), daemon=True).start()
+
+    def _poll(self):
+        while True:
+            try:
+                then, result = self.results.get_nowait()
+            except queue.Empty:
+                break
+            then(result)
+            if self.closing and self.job is None:
+                return
+        if self.job and self.looked:
+            self.words.configure(text=story.working(self.job, self.looked, self.known).text)
+            if self.known:
+                self.progress.configure(value=min(self.looked, self.known))
+        self.root.after(80, self._poll)
+
+    def close(self):
+        """Files that are being put back are finished first."""
+        if self.job in FINISH:
+            self.closing = True
+            self.root.withdraw()
+        else:
+            self.closing, self.stopping = True, True
+            self.root.destroy()
+
+    def show_found(self, folder, report):
+        """Opened by the weekly check: start with what it found."""
+        self.folder.set(folder)
+        weekly.remember(self.memory, folder=folder)
+        self.again = self.check
+        if isinstance(report, Report):
+            self.tell(story.checked(report, load(folder), False, self.has_backup(),
+                                    bool(protection(folder))))
+        else:
+            self.home()
 
 
-def open_window():
+def open_window(found=None):
     if sys.platform == "win32":  # otherwise Windows stretches the text until it blurs
         with contextlib.suppress(Exception):
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
     root = tk.Tk()
-    Window(root)
+    window = Window(root)
+    if found:
+        window.show_found(*found)
+        root.lift()
     root.mainloop()

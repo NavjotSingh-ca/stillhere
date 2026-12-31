@@ -330,7 +330,7 @@ def _refuse_self(root, copy):
         )
 
 
-def verify(root, copy):
+def verify(root, copy, progress=None):
     """Compare a copy with the record of `root`, writing nothing.
 
     Returns (matching count, different, missing, not yet in the record).
@@ -344,7 +344,9 @@ def verify(root, copy):
     # An accented name can be stored two ways, and copying between systems (a Mac
     # and a USB disk, say) can switch from one to the other.
     spellings = None
-    for name, entry in sorted(record.items()):
+    for number, (name, entry) in enumerate(sorted(record.items()), 1):
+        if progress:
+            progress(number)
         path = copy / name
         if not path.is_file() and not name.isascii():
             if spellings is None:
@@ -470,13 +472,17 @@ def _put_back(root, name, source, want):
     return True
 
 
-def repair(root, copies=(), include_changed=False, never_good=None):
+def repair(
+    root, copies=(), include_changed=False, never_good=None, only=None, progress=None
+):
     """Restore damaged and missing files, only ever to exactly the recorded bytes.
 
     An exact copy in any of `copies` is used first. Failing that, the file is put
     together from repair data (see `protect`) and the good parts of what is left,
     or by majority between three damaged versions. Damaged files are moved aside,
     never deleted.
+
+    `only` limits this to the named files, and then a changed file counts too.
 
     Returns (restored, not_restored). Files that were already broken when first
     seen have no good version to return to; they are added to `never_good`.
@@ -497,14 +503,17 @@ def repair(root, copies=(), include_changed=False, never_good=None):
             "there is nothing to repair from. Choose a backup. (Repair data can be "
             "made with 'protect', but only while files are still healthy)"
         )
-    report = check(root, write=False)
+    report = check(root, write=False, progress=progress)
     by_hash = {}
     restored, failed = [], []
 
     # A file the disk can no longer read is the most important one to bring back.
     wanted = [*report.damaged, *report.missing, *(n for n in report.unreadable if n in record)]
-    if include_changed:
+    if include_changed or only is not None:
         wanted += report.changed
+    if only is not None:
+        chosen = set(only)
+        wanted = [name for name in wanted if name in chosen]
     for name in wanted:
         want = record.get(name)
         if want is None:

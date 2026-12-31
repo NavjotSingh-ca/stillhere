@@ -13,6 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - if: runner.os != 'Linux'
+        env: { STILLHERE_TEST_SCHEDULE: 1 }
         run: uv run --python ${{ matrix.python }} pytest -q -rs
       - if: runner.os == 'Linux'
         run: xvfb-run -a uv run --python ${{ matrix.python }} pytest -q -rs

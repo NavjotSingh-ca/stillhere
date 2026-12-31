@@ -1,0 +1,323 @@
+"""What the window says: a result of the program, turned into words and choices.
+
+Nothing here draws anything or changes a file, so all of it can be tested without a
+screen.
+"""
+
+import time
+from dataclasses import dataclass, field
+
+PHOTO = {
+    ".jpg", ".jpeg", ".png", ".gif", ".tif", ".tiff", ".webp", ".bmp", ".heic", ".heif", ".avif",
+    ".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf",
+}
+VIDEO = {".mp4", ".mov", ".m4v", ".3gp", ".avi", ".mkv", ".mts"}
+
+# Tones: the window has a colour and a sign for each.
+CALM, GOOD, WARN, BAD, BUSY = "calm", "good", "warn", "bad", "busy"
+
+
+@dataclass
+class Row:
+    """One file in the list. `can` holds what may be done about it."""
+
+    name: str
+    kind: str  # damaged, missing, changed, unreadable, broken, backup
+    why: str
+    can: tuple = ()
+
+
+@dataclass
+class Story:
+    tone: str
+    headline: str
+    text: str = ""
+    main: tuple = ()  # (label, action) of the big button
+    other: tuple = ()  # (label, action) of a second, quiet one
+    rows: list = field(default_factory=list)
+
+
+def number(count):
+    return f"{count:,}"
+
+
+def many(count, one, more=None):
+    return f"{number(count)} {one if count == 1 else more or one + 's'}"
+
+
+def ending(name):
+    dot = name.rfind(".")
+    return name[dot:].lower() if dot > name.rfind("/") else ""
+
+
+def called(names):
+    """The right word for these files: photos, videos or just files."""
+    endings = {ending(name) for name in names}
+    word = "photo" if endings <= PHOTO else "video" if endings <= VIDEO else "file"
+    return many(len(names), word)
+
+
+def is_are(count):
+    return "is" if count == 1 else "are"
+
+
+def ago(then, now=None):
+    seconds = max(0, (time.time() if now is None else now) - then)
+    if seconds < 90:
+        return "just now"
+    for size, word in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            return many(int(seconds // size), word) + " ago"
+    return "just now"
+
+
+def short(path, most=46):
+    """The end of a long path says more than its start."""
+    return path if len(path) <= most else "\u2026" + path[-(most - 1):]
+
+
+def welcome():
+    return Story(
+        CALM, "Are your photos still OK?",
+        "Files can break without any warning, and you only notice years later. Choose the "
+        "folder that you cannot replace, and stillhere will watch over it.",
+        ("Choose my folder\u2026", "choose"),
+    )
+
+
+def ready(folder, known, last=None, now=None):
+    """A folder is chosen, and nothing is going on. `known` is how many files the record has."""
+    if not known:
+        return Story(
+            CALM, "Ready for the first look",
+            "It learns what your files look like now, so that it can tell later if one of them "
+            "breaks. It does not change your files, and nothing leaves this computer.",
+            ("Look now", "check"),
+        )
+    when = f"Last checked {ago(last, now)}. " if last else ""
+    return Story(
+        CALM, f"Watching over {many(known, 'file')}",
+        f"{when}Check again before you make a backup, so that a broken file never replaces "
+        "a good one.",
+        ("Check now", "check"),
+    )
+
+
+WORDS = {
+    "check": "Checking your files", "repair": "Bringing your files back",
+    "verify": "Comparing with your backup", "protect": "Making repair data",
+    "accept": "Remembering your files", "record": "Going back to the earlier list",
+}
+
+
+def working(action, looked=0, known=0):
+    text = "You can keep using your computer."
+    if looked:
+        of = f" of about {number(known)}" if known >= looked else ""
+        text = f"{number(looked)}{of} files looked at. {text}"
+    return Story(BUSY, WORDS.get(action, "Working") + "\u2026", text, ("Stop", "stop"))
+
+
+def stopped():
+    return Story(CALM, "Stopped", "Nothing was lost. You can start again whenever you like.",
+                 ("Check again", "check"))
+
+
+def rows_of(report, record):
+    rows = [
+        Row(name, "damaged" if name in record else "broken", why,
+            ("repair", "keep") if name in record else ("keep",))
+        for name, why in report.damaged.items()
+    ]
+    rows += [Row(name, "missing", "is gone", ("repair", "keep")) for name in report.missing]
+    rows += [
+        Row(name, "unreadable", f"cannot be read ({why})", ("repair",) if name in record else ())
+        for name, why in report.unreadable.items()
+    ]
+    rows += [Row(name, "changed", "is different from last time", ("old", "keep"))
+             for name in report.changed]
+    return rows
+
+
+def checked(report, record, first=False, backup=False, protected=False):
+    """After a check. `backup` and `protected` say what there is to repair from."""
+    rows = rows_of(report, record)
+    total = report.unchanged + len(report.new) + len(report.edited) + len(report.moved)
+    if not rows:
+        return _fine(report, total, first)
+    lost = [row.name for row in rows if row.kind in ("damaged", "missing", "unreadable")
+            and "repair" in row.can]
+    broken = [row.name for row in rows if row.kind in ("broken", "unreadable")
+              and "repair" not in row.can]
+    if lost:
+        kinds = {row.kind for row in rows if row.name in set(lost)}
+        what = "missing" if kinds == {"missing"} else (
+            "damaged" if "missing" not in kinds else "damaged or missing")
+        head = f"{called(lost)} {is_are(len(lost))} {what}"
+        if backup:
+            text = "Your backup may still have good copies. "
+        elif protected:
+            text = "Your repair data can probably fix small damage. "
+        else:
+            text = "Connect your backup, and good copies can be put back. "
+        text += "Until then, do not copy this folder over your backup."
+        main = ("Bring them back" if len(lost) > 1 else "Bring it back", "repair")
+        return Story(BAD, head, text, main, ("Check again", "check"), rows)
+    if report.changed:
+        count = len(report.changed)
+        return Story(
+            WARN, f"{called(report.changed)} {'has' if count == 1 else 'have'} changed",
+            "Photos and videos hardly ever change by themselves. Click on one to look at it. "
+            "If you edited it, say so. If not, bring the old one back.",
+            ("Check again", "check"), (), rows,
+        )
+    does, was = ("does", "it was") if len(broken) == 1 else ("do", "they were")
+    return Story(
+        WARN, f"{called(broken)} {does} not open properly",
+        f"{was.capitalize()} like this the first time {was} seen, so no good version is known. "
+        "If you have an older backup, look for a better one there.",
+        ("Check again", "check"), (), rows,
+    )
+
+
+def _fine(report, total, first):
+    if not total:
+        return Story(CALM, "This folder is empty", "Choose the folder that holds your files.",
+                     ("Choose another folder\u2026", "choose"))
+    if report.unsaved:
+        return Story(
+            WARN, "Your files look fine, but this cannot be remembered",
+            f"The list could not be saved in this folder ({report.unsaved}), so changes from "
+            "today on will not be noticed.", ("Check again", "check"))
+    if first:
+        return Story(
+            GOOD, f"{many(total, 'file')} looked at, and nothing seems broken",
+            "From now on stillhere will notice if one of them breaks. Let it check every week, "
+            "or press the button before each backup.", ("Check again", "check"))
+    news = []
+    if report.new:
+        news.append(many(len(report.new), "new file"))
+    if report.edited:
+        news.append(f"{number(len(report.edited))} that you edited")
+    if report.moved:
+        news.append(f"{number(len(report.moved))} moved or renamed")
+    return Story(
+        GOOD, f"All {number(total)} files are fine" if total > 1 else "Your file is fine",
+        "Nothing is damaged or missing. " + (f"Also seen: {', '.join(news)}. " if news else "")
+        + "This is a good moment to make a backup.", ("Check again", "check"))
+
+
+def repaired(restored, failed, rows, backup=False):
+    """After a repair. `rows` is the list from before."""
+    back = set(restored)
+    left = [row for row in rows if row.name not in back]
+    if not restored and not failed:
+        return Story(GOOD if not left else WARN, "Nothing needed to be repaired", "",
+                     ("Check again", "check"), (), left)
+    if not failed:
+        count = len(restored)
+        text = "What was there before was moved to the folder .stillhere-damaged, not deleted."
+        if left:
+            text = f"{many(len(left), 'file')} left to look at. {text}"
+        return Story(WARN if left else GOOD,
+                     f"{called(restored)} {is_are(count)} back, exactly as before", text,
+                     ("Check again", "check"), (), left)
+    some = f"{called(restored)} {is_are(len(restored))} back, but " if restored else ""
+    count = len(failed)
+    head = f"{some}{called(failed)} could not be brought back"
+    text = ("The backup you chose has no good copy. Do you have an older one, or another disk?"
+            if backup else
+            "The damage is too large for the repair data. Connect your backup and try again.")
+    return Story(BAD, head[0].upper() + head[1:], text,
+                 ("Choose another backup\u2026" if backup else "Choose my backup\u2026", "backup"),
+                 ("Check again", "check"), left)
+
+
+def compared(matching, different, missing, unrecorded):
+    rows = [Row(name, "backup", "is different in the backup") for name in different]
+    rows += [Row(name, "backup", "is not in the backup") for name in missing]
+    rows += [Row(name, "backup", "is new since the last check") for name in unrecorded]
+    if different or missing:
+        count = len(different) + len(missing)
+        return Story(
+            WARN, f"Your backup lacks {many(count, 'file')}",
+            f"{many(matching, 'file')} in it {'is' if matching == 1 else 'are'} exact. Check your "
+            "files, make a new backup, and compare again.",
+            ("Check my files", "check"), ("Compare again", "verify"), rows)
+    if unrecorded:
+        return Story(
+            WARN, f"{many(len(unrecorded), 'new file')} not compared yet",
+            f"The other {number(matching)} are all in your backup. Check your files first, and "
+            "then compare again.", ("Check my files", "check"), (), rows)
+    return Story(GOOD, "Your backup is complete",
+                 f"All {number(matching)} files are in it, exactly as they are here."
+                 if matching != 1 else "Your file is in it, exactly as it is here.",
+                 ("Check my files", "check"))
+
+
+def protected(made, had, failed):
+    if failed:
+        return Story(
+            WARN, f"{many(len(failed), 'file')} could not be protected",
+            f"{many(made + had, 'file')} can now be repaired without a backup. The others are "
+            "damaged or gone, or there was not enough room.", ("Check my files", "check"), (),
+            [Row(name, "backup", "has no repair data") for name in failed])
+    return Story(
+        GOOD, "Repair data is ready",
+        "Small damage can now be fixed without a backup, and new files are added with each "
+        "check. It is not a backup: it cannot help if the disk is lost.",
+        ("Check my files", "check"))
+
+
+def accepted(rows, names):
+    """After the user said that some changes were meant."""
+    left = [row for row in rows if row.name not in set(names)]
+    if not left:
+        return Story(GOOD, "All sorted out", "stillhere remembers your files as they are now.",
+                     ("Check again", "check"))
+    return Story(BAD if any("repair" in row.can for row in left) else WARN,
+                 f"{many(len(left), 'file')} left to look at",
+                 "The others are remembered as they are now.", ("Check again", "check"), (), left)
+
+
+def record_damaged():
+    return Story(
+        WARN, "My own list of your files is damaged",
+        "Your files have not been touched. The damaged list can be put aside, and the one from "
+        "before used instead.", ("Use the earlier list", "record"))
+
+
+def away(folder):
+    return Story(
+        WARN, "This folder is not here",
+        f"{folder}\nIf it is on a USB disk, a memory card or a network, connect it and try "
+        "again.", ("Try again", "again"), ("Choose another folder\u2026", "choose"))
+
+
+def wrong_backup(message):
+    return Story(WARN, "That backup cannot be used", message,
+                 ("Choose another backup\u2026", "backup"), ("Check my files", "check"))
+
+
+def trouble(message):
+    return Story(WARN, "That did not work", message, ("Try again", "again"),
+                 ("Choose another folder\u2026", "choose"))
+
+
+LABELS = {"repair": "Bring it back", "old": "Bring the old one back",
+          "keep": "Keep it as it is now"}
+
+
+def sure(rows):
+    """The question before files are remembered as they are now, or None if there is none to ask."""
+    lost = [row for row in rows if row.kind in ("damaged", "missing", "unreadable")]
+    if not lost:
+        return None
+    gone = [row for row in lost if row.kind == "missing"]
+    if len(gone) == len(lost):
+        return (f"Forget {called([row.name for row in gone])}?",
+                "Say Yes only if you deleted or moved them yourself. After that they cannot be "
+                "brought back from here.")
+    return (f"Keep {called([row.name for row in lost])} as now?",
+            "They look damaged. Say Yes only if you opened them and they are right. After that "
+            "they cannot be repaired.")
