@@ -90,6 +90,14 @@ file and no repair data takes what most of them say.
 Making repair data takes time: a 1 GB file took about 20 seconds and a 5 GB file about
 100 on the development machine, using under 300 MB of memory.
 
+## Backups on real disks
+
+Every change to the program is tried on FAT32 and exFAT disks, as most USB sticks have, on
+Windows, macOS and Linux (`experiments/real_disks.py`). The disk is filled up, and pulled out
+in the middle of a backup. After it is put back, the backup goes on and is complete. The
+program was also killed over 600 times at random moments of a backup or repair, and at
+least one good version of every file was always still there.
+
 ## Speed
 
 On the development machine (4 cores), with the files already in memory, a 2.9 GB

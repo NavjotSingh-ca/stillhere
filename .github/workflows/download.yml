@@ -50,6 +50,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           xvfb-run -a python packaging/smoke.py dist/stillhere
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          for second in $(seq 20); do test -S "$XDG_RUNTIME_DIR/bus" && break; sleep 1; done
+          xvfb-run -a python packaging/smoke_weekly.py dist/stillhere
           cp LICENSE packaging/HOW-TO-OPEN.txt dist/
           tar -czf stillhere-linux.tar.gz -C dist stillhere LICENSE HOW-TO-OPEN.txt
       - name: Pack and try (macOS)

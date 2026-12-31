@@ -54,9 +54,11 @@ repaired; that takes its name, or `--damaged-too` (the window asks a second time
 ## How `backup` works
 
 It checks the folder first. Files that are damaged, missing, or photos that changed in a way
-you did not confirm are left out, and it ends with 1. Everything else that is new goes to the
-backup, and each copy is read again. If you name a disk with other things on it, the backup
-goes into a folder of its own there.
+you did not confirm never replace what the backup has, and it ends with 1. If the backup has
+nothing in their place, they are copied as they are, because a damaged photo is better than
+none. Everything else that is new goes to the backup, and each copy is read again. If you name
+a disk with other things on it, the backup goes into a folder of its own there, and two
+folders with the same name get one each.
 
 A copy with the size and date it was left with is taken to be fine. `--thorough` reads every
 byte, and replaces damaged copies. The weekly check does that once a month. Nothing is

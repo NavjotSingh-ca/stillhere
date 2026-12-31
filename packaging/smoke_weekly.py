@@ -3,7 +3,7 @@
 Usage: python packaging/smoke_weekly.py path/to/program
 
 It really switches the check on and off for whoever runs it, so it is meant for a
-computer that is thrown away afterwards. Windows and macOS only.
+computer that is thrown away afterwards. On Linux it needs systemd for users.
 """
 
 import json
@@ -26,6 +26,10 @@ def ask(*words):
 def start_now():
     if sys.platform == "win32":
         print(ask("schtasks", "/Run", "/TN", NAME))
+    elif sys.platform == "linux":
+        assert "stillhere.timer" in ask("systemctl", "--user", "list-timers"), "no timer"
+        ask("systemctl", "--user", "import-environment", "DISPLAY", "XAUTHORITY")
+        print(ask("systemctl", "--user", "start", "--no-block", "stillhere.service"))
     else:
         print(ask("launchctl", "kickstart", f"gui/{os.getuid()}/{LABEL}"))
 
@@ -33,6 +37,9 @@ def start_now():
 def still_running():
     if sys.platform == "win32":
         return "Running" in ask("schtasks", "/Query", "/TN", NAME, "/FO", "LIST")
+    if sys.platform == "linux":
+        state = ask("systemctl", "--user", "show", "-p", "ActiveState", "stillhere.service")
+        return "activating" in state or "=active" in state
     return "state = running" in ask("launchctl", "print", f"gui/{os.getuid()}/{LABEL}")
 
 
@@ -74,6 +81,8 @@ def main(program):
         finally:
             if sys.platform == "win32":
                 ask("schtasks", "/End", "/TN", NAME)
+            elif sys.platform == "linux":
+                print(ask("systemctl", "--user", "stop", "stillhere.service"))
             subprocess.run([program, "weekly", "off"], timeout=120)
             time.sleep(2)
     assert not json.loads(MEMORY.read_text(encoding="utf-8"))["weekly"]

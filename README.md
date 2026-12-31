@@ -32,6 +32,8 @@ It is not signed with a paid certificate, so your computer will warn you the fir
 If a photo breaks, a window opens and shows it. **Bring it back** gets the good one from your
 backup. If a copy in the backup breaks, it is replaced by the good one from your computer.
 
+A new computer? Your backup is an ordinary folder. Copy it back, and choose it in stillhere.
+
 No backup disk? **Make repair data** takes about an eighth more room and can fix small damage
 by itself. It is not a backup: it cannot help if the disk dies or is stolen.
 
@@ -40,7 +42,8 @@ If you prefer to type: [all commands](docs/commands.md).
 ## What it promises
 
 - Checking never changes your files. It adds its own list, `.stillhere.tsv`, to the folder.
-- A damaged, missing or strangely changed photo is never copied over the one in your backup.
+- A photo that is damaged, or changed in a way you did not confirm, is never copied over the
+  one in your backup.
 - Every copy is read again and compared before it counts.
 - A file is only put back if it is exactly the same as before, down to the last bit.
 - Nothing is deleted. Damaged files go to `.stillhere-damaged`, and when you edit a file, the
@@ -68,6 +71,7 @@ tags, stars and titles in a JPEG are recognised, and do not worry you.
   wrong bit in a JPEG usually does not show.
 - It cannot look at files that are only in the cloud (OneDrive, iCloud). It says how many, and
   does not download them.
+- Links to other folders are not followed. What is behind them is not checked or backed up.
 - It is not a history of your whole computer. It looks after the folders you choose.
 - It cannot know if two disks are really parts of one. Keep the backup on a separate disk, and
   best of all in another building.
