@@ -47,13 +47,20 @@ was noticed without knowing the file from before:
 | jpg | 354 | 344 | 333 | 334 | 334 | 348 |
 | heic, heif | 13 | 13 | 13 | 13 | 0 | 13 |
 | png | 5 | 5 | 5 | 5 | 5 | 5 |
-| Raw photos (arw, cr2, cr3, dng, nef, orf, raf, rw2) | 59 | 45 | 0 | 0 | 0 | 59 |
+| Raw photos (arw, cr2, cr3, dng, nef, orf, raf, rw2) | 59 | 49 | 4 | 4 | 4 | 59 |
 | mp4, mov, m4v | 18 | 18 | 0 | 0 | 0 | 17 |
 
 The JPEGs that were missed were nearly all harmed outside the picture itself, in the notes
 that cameras add: of single sectors inside the picture, 667 of 668 were noticed, and outside
 it, 0 of 40. Of the 666 files, four were flagged as they are. All four are broken: two are test files that were
 damaged on purpose, one is cut off, and one cannot be opened as a picture.
+
+## False alarms
+
+The checks were also tried on the test files of other programs (rarfile, py7zr, mutagen,
+psd-tools, Matroska, pdf.js and Apache POI): about 3,700 files that were not broken on
+purpose, or not said to be. 23 were flagged. Every one of them that we looked into was cut
+off, garbled or made to be wrong.
 
 ## How much repair data can fix
 
