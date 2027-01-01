@@ -287,6 +287,17 @@ def test_is_my_backup_complete(window, folder, backup, monkeypatch):
     assert not window.fix.winfo_ismapped() and not window.keep.winfo_ismapped()
 
 
+def test_a_document_edited_since_is_not_called_complete(window, folder, backup):
+    use(window, folder, backup)
+    (folder / "a.txt").write_text("a.txt " * 100 + "and one more line")
+    window.verify()
+    assert finish(window).headline == "1 file not in your backup yet"
+    window.main.invoke()  # back up now
+    assert finish(window).headline.startswith("Your backup is up to date")
+    window.verify()
+    assert finish(window).headline == "Your backup is complete"
+
+
 def test_the_folder_itself_is_no_backup(window, folder, backup):
     use(window, folder, folder)
     window.verify()
@@ -328,7 +339,7 @@ def test_stop_leaves_everything_as_it_was(window, folder, monkeypatch):
 def test_a_damaged_list_and_a_missing_disk(window, folder, backup, tmp_path):
     (folder / RECORD).write_text("junk")
     use(window, folder)
-    assert window.story.headline == "My own list of your files is damaged"
+    assert window.story.headline == "My own list of your files is damaged or gone"
     window.main.invoke()
     assert finish(window).main == ("Look now", "check")
     folder.rename(tmp_path / "unplugged")
@@ -398,7 +409,7 @@ def test_the_weekly_check_opens_with_what_it_found(window, folder, backup):
     assert window.story.tone == story.BAD and window.rows[0].name == "a.txt"
     (folder / RECORD).write_text("junk")
     window.show_found(str(folder), None)
-    assert window.story.headline == "My own list of your files is damaged"
+    assert window.story.headline == "My own list of your files is damaged or gone"
 
 
 def test_closing_waits_until_files_are_back(window, folder, backup):

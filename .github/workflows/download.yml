@@ -65,7 +65,7 @@ jobs:
             plutil -replace $key -string "$version" dist/stillhere.app/Contents/Info.plist
           done
           codesign --force --deep --sign - dist/stillhere.app  # that changed it
-          codesign --verify --deep dist/stillhere.app
+          codesign --verify --deep dist/stillhere.app && plutil -p dist/stillhere.app/Contents/Info.plist | grep Version
           mkdir image
           cp -R dist/stillhere.app image/
           cp LICENSE packaging/HOW-TO-OPEN.txt image/

@@ -88,7 +88,8 @@ def everyday(disk, home):
     ruin(copy / "a.txt")
     ruin(root / SUMMER)
     (root / "spaces  in  it.txt").rename(root / "renamed.txt")
-    (root / ".hidden.txt").write_text("edited")
+    with open(root / ".hidden.txt", "ab") as f:
+        f.write(b"edited")
     done = backup(root, copy, thorough=True)
     assert (done.healed, done.moved, done.updated) == \
         (["a.txt"], ["renamed.txt"], [".hidden.txt"]), done
