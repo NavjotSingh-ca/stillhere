@@ -58,9 +58,9 @@ damaged on purpose, one is cut off, and one cannot be opened as a picture.
 ## False alarms
 
 The checks were also tried on the test files of other programs (rarfile, py7zr, mutagen,
-psd-tools, Matroska, pdf.js and Apache POI): about 3,700 files that were not broken on
-purpose, or not said to be. 23 were flagged. Every one of them that we looked into was cut
-off, garbled or made to be wrong.
+psd-tools, Matroska, pdf.js and Apache POI), leaving out collections of broken files. Of 2,874
+files, 21 were flagged. They are files that were cut short or garbled, and tiny PDFs made
+to be wrong.
 
 ## How much repair data can fix
 
