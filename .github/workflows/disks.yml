@@ -1,0 +1,65 @@
+# Backups on real FAT32 and exFAT disks, as most USB sticks have, also pulled out and full.
+name: disks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  disks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        format: [fat32, exfat]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: 1
+      PYTHONUNBUFFERED: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --python 3.13
+      - name: Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -qq exfatprogs dosfstools > /dev/null
+          for size in 200M 6G; do
+            truncate -s $size disk.img
+            if [ ${{ matrix.format }} = fat32 ]; then mkfs.vfat -F 32 disk.img; else mkfs.exfat disk.img; fi
+            mkdir -p usb
+            plug="sudo mount -o loop,uid=$(id -u) disk.img usb"
+            eval "$plug"
+            if [ $size = 6G ]; then
+              uv run python -c "
+          import sys, tempfile, pathlib
+          sys.path.insert(0, 'experiments')
+          from real_disks import too_large
+          too_large(pathlib.Path('usb'), pathlib.Path(tempfile.mkdtemp()))"
+            else
+              uv run python experiments/real_disks.py usb "sudo umount -l usb" "$plug"
+            fi
+            sudo umount usb
+            rm disk.img
+          done
+      - name: macOS
+        if: runner.os == 'macOS'
+        run: |
+          fs=$([ ${{ matrix.format }} = fat32 ] && echo "MS-DOS FAT32" || echo ExFAT)
+          hdiutil create -size 200m -fs "$fs" -volname USB disk.dmg
+          plug="hdiutil attach -nobrowse disk.dmg"
+          $plug
+          uv run python experiments/real_disks.py /Volumes/USB "hdiutil detach -force /Volumes/USB" "$plug"
+      - name: Windows
+        if: runner.os == 'Windows'
+        run: |
+          file="$(cygpath -w "$PWD")\\disk.vhd"
+          printf '%s\r\n' "create vdisk file=\"$file\" maximum=200" "select vdisk file=\"$file\"" \
+            "attach vdisk" "create partition primary" "format fs=${{ matrix.format }} quick" \
+            "assign letter=T" > make.txt
+          printf '%s\r\n' "select vdisk file=\"$file\"" "detach vdisk" > pull.txt
+          printf '%s\r\n' "select vdisk file=\"$file\"" "attach vdisk" > plug.txt
+          diskpart //s make.txt | tail -3
+          uv run python experiments/real_disks.py "T:/" "diskpart /s pull.txt" "diskpart /s plug.txt"

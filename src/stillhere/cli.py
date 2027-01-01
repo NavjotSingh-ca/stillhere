@@ -1,9 +1,12 @@
 import argparse
 import sys
+import time
 from pathlib import Path
 
 from . import __version__
+from .backup import backup, place, same_disk
 from .core import (
+    OLD,
     RECORD,
     DamagedRecord,
     NoRecord,
@@ -31,13 +34,6 @@ If you changed or deleted a file on purpose:
   stillhere accept FOLDER FILE     (or --all)"""
 
 
-# What to do next, in the words of the terminal. The window has its own.
-TERMINAL = {
-    "first": "Run 'stillhere check' on this folder first.",
-    "damaged record": "To carry on: stillhere restore-record FOLDER",
-}
-
-
 def show(title, lines, limit=20):
     if not lines:
         return
@@ -62,16 +58,19 @@ def counter():
 
 def run_check(args):
     first = not Path(args.folder, RECORD).exists()
-    progress = args.progress or counter()
+    progress = counter()
     report = check(args.folder, write=not args.dry_run, progress=progress)
-    if progress and not args.progress:
+    if progress:
         print("\r\033[K", end="", file=sys.stderr)
     limit = sys.maxsize if args.all else 20
     show("DAMAGED", [f"{n}: {why}" for n, why in report.damaged.items()], limit)
-    show("CHANGED photos, video or sound (open them: did you mean to?)", report.changed, limit)
+    show("CHANGED photos, video or sound, or much shorter documents (did you mean to?)",
+         report.changed, limit)
     show("MISSING", report.missing, limit)
     show("COULD NOT READ", [f"{n}: {why}" for n, why in report.unreadable.items()], limit)
-    show("Changed on purpose (date or size changed too)", report.edited, limit)
+    show("Edited (date or size changed too)", report.edited, limit)
+    show("New tags or notes, same picture", report.tagged, limit)
+    show("Only in the cloud, not looked at", report.online, limit)
     show("Moved or renamed", [f"{a} -> {b}" for a, b in report.moved], limit)
     print(f"\n{report.unchanged} unchanged, {len(report.new)} new.")
     if not can_decode_pictures():
@@ -87,18 +86,23 @@ def run_check(args):
         if made:
             print(f"Made repair data for {made} files that were new, changed or had spoiled data.")
     if report.bad:
-        print(args.how_to_fix)
+        if len(report.missing) >= 20 and len(report.missing) > report.unchanged:
+            print("Most of the files are gone. Is this the right disk and the right folder?")
+        print(HOW_TO_FIX)
         return 1
+    if not report.record and not report.online:
+        print("This folder is empty. If it is on a USB or network disk, is that connected?")
+        return 2
     print("Nothing damaged or missing was found.")
     return 2 if report.unsaved else 0
 
 
 def run_protect(args):
-    progress = args.progress or counter()
+    progress = counter()
     if not load(args.folder):
         check(args.folder, progress=progress)  # the first look comes first
     made, had, failed = protect(args.folder, args.percent, progress)
-    if progress and not args.progress:
+    if progress:
         print("\r\033[K", end="", file=sys.stderr)
     show("Not protected (damaged, changed, gone, or no room)", failed, sys.maxsize)
     print(f"Repair data made for {made} files; {had} already had it.")
@@ -107,8 +111,14 @@ def run_protect(args):
 
 
 def run_export(args):
+    out = getattr(sys.stdout, "buffer", None)
     for line in checksums(args.folder):
-        print(line)
+        if out:  # byte for byte: a file name need not be valid text
+            out.write(f"{line}\n".encode("utf-8", "surrogateescape"))
+        else:
+            print(line)
+    if out:
+        out.flush()
     return 0
 
 
@@ -127,6 +137,31 @@ def run_repair(args):
     if not restored and not failed and not never_good:
         print("Nothing needed repair.")
     return 1 if failed or never_good else 0
+
+
+def run_backup(args):
+    progress = counter()
+    where = place(args.folder, args.copy)
+    done = backup(args.folder, where, args.thorough, progress)
+    if progress:
+        print("\r\033[K", end="", file=sys.stderr)
+    limit = sys.maxsize if args.all else 20
+    show("Copied", done.copied, limit)
+    show(f"Updated (the earlier version is in {OLD})", done.updated, limit)
+    show("Moved or renamed", done.moved, limit)
+    show("Damaged in the backup, now replaced", done.healed, limit)
+    show("LEFT OUT: damaged, changed or missing here", done.left_out, sys.maxsize)
+    show("Damaged, but copied because the backup had nothing better", done.as_is, sys.maxsize)
+    show("COULD NOT COPY", [f"{n}: {why}" for n, why in done.failed.items()], sys.maxsize)
+    if done.report.online:
+        print(f"\n{len(done.report.online)} files are only in the cloud, and were not read.")
+    print(f"\n{done.total} files are safe in {where}")
+    if same_disk(args.folder, where):
+        print("But it is on the same disk as your files. If that disk dies, both are gone.")
+    if done.left_out:
+        print("Your backup still has what it had of the files that were left out. To see why, "
+              "run 'stillhere check'.")
+    return 1 if done.left_out or done.failed else 0
 
 
 def run_verify(args):
@@ -171,7 +206,7 @@ def run_accept(args):
         print(f"{len(files)} accepted." if files else "There was nothing to accept.")
     show(LEFT_DAMAGED, left, sys.maxsize)
     if left:
-        print(args.how_to_accept_damaged)
+        print(HOW_TO_ACCEPT_DAMAGED)
     return 2 if unknown else 1 if left else 0
 
 
@@ -183,6 +218,43 @@ def run_window(args):
     except Exception as error:  # no tkinter, or no screen
         print(f"stillhere: cannot open a window here ({error})", file=sys.stderr)
         return 2
+    return 0
+
+
+def run_weekly(args):
+    from . import weekly
+
+    folder = str(Path(args.which).resolve()) if args.which else None
+    if args.what == "run":  # started by the computer, with nobody watching
+        def tell(folder, found):
+            from .window import open_window
+
+            open_window(found=(folder, found))
+
+        for name, what in weekly.run(tell).items():
+            print(f"{name}: {what}")
+        return 0
+    if args.what == "on":
+        if not folder or not Path(folder).is_dir():
+            print("stillhere: say which folder: stillhere weekly on FOLDER", file=sys.stderr)
+            return 2
+        try:
+            weekly.add(folder)
+        except weekly.CannotSchedule as error:
+            print(f"stillhere: this computer did not accept it: {error}", file=sys.stderr)
+            return 2
+    elif args.what == "off":
+        weekly.drop(folder)
+    chosen = weekly.folders()
+    if not chosen:
+        print("No folder is checked by itself.")
+    for name in chosen:
+        last = weekly.last_check(name)
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else "not yet"
+        print(f"{name} is checked once a week. Last time: {when}.")
+    if chosen and not weekly.is_on():
+        print("But this computer no longer starts it. Switch it on again.")
+        return 1
     return 0
 
 
@@ -199,7 +271,7 @@ def run_restore_record(args):
     return 0
 
 
-def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None, words=TERMINAL):
+def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="stillhere",
         description="Find out your photos and documents are damaged while you still "
@@ -253,15 +325,22 @@ def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None, words=TERMINAL):
     s.add_argument("folder")
     s.set_defaults(run=run_restore_record)
 
+    b = sub.add_parser("backup", help="copy what is new and healthy, and heal the backup")
+    b.add_argument("folder")
+    b.add_argument("copy", metavar="backup", help="a disk, or the folder with the backup")
+    b.add_argument("--thorough", action="store_true", help="also read every byte in the backup")
+    b.add_argument("--all", action="store_true", help="list every file")
+    b.set_defaults(run=run_backup)
+
+    k = sub.add_parser("weekly", help="check a folder once a week by itself")
+    k.add_argument("what", choices=["on", "off", "status", "run"], nargs="?", default="status")
+    k.add_argument("which", metavar="folder", nargs="?")
+    k.set_defaults(run=run_weekly)
+
     w = sub.add_parser("window", help="open a window with buttons")
     w.set_defaults(run=run_window)
 
     args = parser.parse_args(argv)
-    args.how_to_fix = how_to_fix
-    args.how_to_accept_damaged = (
-        HOW_TO_ACCEPT_DAMAGED if how_to_fix == HOW_TO_FIX else "Repair them from your backup."
-    )
-    args.progress = progress
     for name in ("folder", "copy"):
         given = getattr(args, name, None)
         for value in given if isinstance(given, list) else [given]:
@@ -278,10 +357,10 @@ def main(argv=None, how_to_fix=HOW_TO_FIX, progress=None, words=TERMINAL):
         print("\nStopped. Run the same command again when you are ready.", file=sys.stderr)
         return 130
     except NoRecord as error:
-        print(f"stillhere: {error}. {words['first']}", file=sys.stderr)
+        print(f"stillhere: {error}. Run 'stillhere check' on this folder first.", file=sys.stderr)
         return 2
     except DamagedRecord as error:
-        print(f"stillhere: {error}. {words['damaged record']}", file=sys.stderr)
+        print(f"stillhere: {error}. To carry on: stillhere restore-record FOLDER", file=sys.stderr)
         return 2
     except (RecordError, OSError) as error:
         print(f"stillhere: {error}", file=sys.stderr)

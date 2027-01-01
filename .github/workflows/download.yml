@@ -1,4 +1,4 @@
-# Builds a program that runs without installing Python, and tries it.
+# Builds programs that run without installing Python, and tries them.
 # The result is attached to the workflow run. Pushing a tag such as v0.1.0 also
 # puts it on a draft release, which stays private until someone publishes it.
 name: download
@@ -17,43 +17,88 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-22.04, name: linux}
-          - {os: macos-latest, name: macos}
+          - {os: macos-latest, name: mac-apple-silicon}
+          - {os: macos-15-intel, name: mac-intel}
           - {os: windows-latest, name: windows}
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       # The python.org build: PyInstaller packs its window toolkit reliably.
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: python -m pip install "pyinstaller==6.*" ".[photos]"
-      - name: Build
-        run: >-
-          python -m PyInstaller --onefile --windowed --name stillhere
-          --collect-submodules PIL packaging/app.py
-      - name: Try it (Linux, on a virtual screen)
+      - run: python -m pip install -q "pyinstaller==6.*" ".[photos]"
+      - run: python packaging/assets.py build
+      - name: Build (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a python packaging/smoke.py dist/stillhere
-      - name: Try it (macOS)
-        if: runner.os == 'macOS'
-        run: python packaging/smoke.py dist/stillhere.app/Contents/MacOS/stillhere
-      - name: Try it (Windows)
-        if: runner.os == 'Windows'
-        run: python packaging/smoke.py dist/stillhere.exe
-      - name: Pack
-        shell: bash
+        run: >-
+          python -m PyInstaller --log-level WARN --onefile --windowed --name stillhere
+          --collect-submodules PIL --collect-data stillhere packaging/app.py
+      # A program that unpacks itself at every start is slow, and virus scanners dislike it.
+      - name: Build (Windows, macOS)
+        if: runner.os != 'Linux'
+        run: >-
+          python -m PyInstaller --log-level WARN --windowed --name stillhere
+          --collect-submodules PIL --collect-data stillhere
+          --osx-bundle-identifier io.github.navjotsingh-ca.stillhere
+          --icon build/icon.${{ runner.os == 'Windows' && 'ico' || 'icns' }}
+          --version-file build/version.txt packaging/app.py
+      - name: Pack and try (Linux, on a virtual screen)
+        if: runner.os == 'Linux'
         run: |
+          xvfb-run -a python packaging/smoke.py dist/stillhere
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          for second in $(seq 20); do test -S "$XDG_RUNTIME_DIR/bus" && break; sleep 1; done
+          xvfb-run -a python packaging/smoke_weekly.py dist/stillhere
           cp LICENSE packaging/HOW-TO-OPEN.txt dist/
-          cd dist
-          case "${{ matrix.name }}" in
-            windows) 7z a ../stillhere-windows.zip stillhere.exe LICENSE HOW-TO-OPEN.txt ;;
-            macos) zip -qry ../stillhere-macos.zip stillhere.app LICENSE HOW-TO-OPEN.txt ;;
-            linux) tar -czf ../stillhere-linux.tar.gz stillhere LICENSE HOW-TO-OPEN.txt ;;
-          esac
+          tar -czf stillhere-linux.tar.gz -C dist stillhere LICENSE HOW-TO-OPEN.txt
+      - name: Pack and try (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          version=$(python -c "import stillhere; print(stillhere.__version__)")
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            plutil -replace $key -string "$version" dist/stillhere.app/Contents/Info.plist
+          done
+          codesign --force --deep --sign - dist/stillhere.app  # that changed it
+          codesign --verify --deep dist/stillhere.app && plutil -p dist/stillhere.app/Contents/Info.plist | grep Version
+          mkdir image
+          cp -R dist/stillhere.app image/
+          cp LICENSE packaging/HOW-TO-OPEN.txt image/
+          ln -s /Applications image/Applications
+          for try in 1 2 3; do  # the disk image tool is sometimes busy
+            hdiutil create -volname stillhere -srcfolder image -ov -format UDZO \
+              stillhere-${{ matrix.name }}.dmg && break
+            sleep 5
+          done
+          hdiutil attach -nobrowse -mountpoint opened stillhere-${{ matrix.name }}.dmg
+          cp -R opened/stillhere.app /Applications/
+          hdiutil detach opened
+          python packaging/smoke.py /Applications/stillhere.app/Contents/MacOS/stillhere
+          python packaging/smoke_weekly.py /Applications/stillhere.app/Contents/MacOS/stillhere
+      - name: Pack and try (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          version=$(python -c "import stillhere; print(stillhere.__version__)")
+          iscc=$(command -v iscc || ls "/c/Program Files (x86)/Inno Setup"*/ISCC.exe | tail -1)
+          MSYS_NO_PATHCONV=1 "$iscc" /Q "/DVersion=$version" packaging/windows.iss
+          cp LICENSE packaging/HOW-TO-OPEN.txt dist/stillhere/
+          (cd dist && 7z a -bso0 ../stillhere-windows-portable.zip stillhere)
+          MSYS_NO_PATHCONV=1 ./stillhere-windows-setup.exe /VERYSILENT /SUPPRESSMSGBOXES
+          installed="$(cygpath "$LOCALAPPDATA")/Programs/stillhere"
+          python packaging/smoke.py "$installed/stillhere.exe"
+          python packaging/smoke_weekly.py "$installed/stillhere.exe"
+          MSYS_NO_PATHCONV=1 "$installed/unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES
+          for second in $(seq 30); do test -e "$installed/stillhere.exe" || break; sleep 1; done
+          test ! -e "$installed/stillhere.exe" && echo "ok: installed, tried and removed"
       - uses: actions/upload-artifact@v4
         with:
           name: stillhere-${{ matrix.name }}
-          path: stillhere-${{ matrix.name }}.*
+          path: stillhere-*.*
           if-no-files-found: error
   # Lets anyone confirm that a download was built here, from this source:
   #   gh attestation verify stillhere-linux.tar.gz --repo NavjotSingh-ca/stillhere

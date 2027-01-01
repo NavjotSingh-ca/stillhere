@@ -4,27 +4,38 @@ The record is a plain text file so that it can be read without this program:
 one line per file, "sha256  size  mtime_ns  path", tab separated.
 """
 
+import contextlib
 import hashlib
 import os
 import re
 import shutil
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import recovery
-from .formats import KEEPSAKES, problem
+from .formats import KEEPSAKES, picture_print, problem
 
 RECORD = ".stillhere.tsv"
 ASIDE = ".stillhere-damaged"
+OLD = ".stillhere-old"  # in a backup: earlier versions of files that were edited
 WORK = ".stillhere-work"  # where a file is put together before it is trusted
 # Files that operating systems rewrite on their own. Nobody keeps them on purpose.
 SKIP_FILES = {".ds_store", "thumbs.db", "desktop.ini", ".localized"}
 SKIP_FOLDERS = {
-    ASIDE, WORK, recovery.FOLDER, "$RECYCLE.BIN", "System Volume Information", ".Trashes",
+    ASIDE, OLD, WORK, recovery.FOLDER, "$RECYCLE.BIN", "System Volume Information", ".Trashes",
     ".Spotlight-V100", ".fseventsd", ".TemporaryItems", "lost+found",
 }
 PART = ".stillhere-part"
+# An Apple Photos library is a folder. Only these parts of it hold what people put in; the
+# rest is remade by the program all the time. The same goes for Lightroom's previews.
+LIBRARIES, ORIGINALS = (".photoslibrary", ".photolibrary"), {"originals", "Masters"}
+REMADE = ".lrdata"
+PICTURE = "# picture\t"
+# macOS puts the first next to every file on a disk that is not its own kind. Office and
+# LibreOffice make the others while a document is open.
+PASSING = ("._", "~$", ".~lock.")
+BACKUP_OF = ".stillhere-backup-of.txt"  # in a backup: which folder it belongs to
 HEADER = "# stillhere 1: sha256, size in bytes, modified (ns since 1970), path\n"
 
 
@@ -53,6 +64,7 @@ class Entry:
     sha256: str
     size: int
     mtime_ns: int
+    picture: str = ""  # for JPEGs: the fingerprint of the picture without its tags
 
 
 @dataclass
@@ -62,10 +74,14 @@ class Report:
     unreadable: dict = field(default_factory=dict)  # path -> reason
     new: list = field(default_factory=list)
     edited: list = field(default_factory=list)
-    changed: list = field(default_factory=list)  # photos, video, sound
+    changed: list = field(default_factory=list)  # photos, video, sound; and what is in `shorter`
+    shorter: list = field(default_factory=list)  # documents that lost more than half
+    tagged: list = field(default_factory=list)  # photos with other tags but the same picture
+    online: list = field(default_factory=list)  # kept by a cloud service, not on this disk
     moved: list = field(default_factory=list)  # (old, new)
     unchanged: int = 0
     unsaved: str = ""  # why the record could not be written
+    record: dict = field(default_factory=dict, repr=False)  # as it is after this check
 
     @property
     def bad(self):
@@ -80,12 +96,38 @@ def digest(path):
     return h.hexdigest()
 
 
+def online_only(stat):
+    """Is this only the name of a file that OneDrive or iCloud keeps elsewhere?
+
+    Reading it would download it, and a whole collection may not even fit on the disk.
+    """
+    windows = getattr(stat, "st_file_attributes", 0)
+    return bool(windows & 0x441000 or getattr(stat, "st_flags", 0) & 0x40000000)
+
+
+def _remade(name):
+    """Does a program remake this file by itself, so that nobody needs to keep it?"""
+    *folders, last = name.split("/")
+    if last.startswith(PASSING):
+        return True
+    for number, folder in enumerate(folders):
+        if folder.endswith(REMADE):
+            return True
+        if folder.endswith(LIBRARIES):
+            return folders[number + 1 : number + 2] not in [[part] for part in ORIGINALS]
+    return False
+
+
 def walk(root, on_error):
     """Yield the relative path of every ordinary file. Links are not followed."""
     for folder, dirs, files in os.walk(root, onerror=on_error):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_FOLDERS)
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_FOLDERS and not d.endswith(REMADE))
+        if folder.endswith(LIBRARIES):
+            dirs[:], files = [d for d in dirs if d in ORIGINALS], []
         for name in sorted(files):
-            if name.startswith(RECORD) or name.endswith(PART) or name.lower() in SKIP_FILES:
+            if name.startswith((RECORD, BACKUP_OF)) or name.endswith(PART):
+                continue
+            if name.lower() in SKIP_FILES or name.startswith(PASSING):
                 continue
             path = Path(folder, name)
             try:
@@ -112,11 +154,15 @@ def _unescape(text):
 
 def load(root):
     path = Path(root, RECORD)
-    return _parse(path) if path.exists() else {}
+    if path.exists():
+        return _parse(path)
+    if Path(root, RECORD + ".old").exists():  # starting afresh would hide what broke since
+        raise DamagedRecord(f"the record {path} is gone, but the one from before is there")
+    return {}
 
 
 def restore_record(root):
-    """Get going again after the record itself is damaged.
+    """Get going again after the record itself is damaged or gone.
 
     The damaged one is set aside, not deleted. Returns "earlier" if the record
     from before the last change could be used, "fresh" if there was none, and
@@ -137,19 +183,25 @@ def restore_record(root):
     while aside.exists():
         number += 1
         aside = Path(root, f"{RECORD}.damaged.{number}")
-    os.replace(path, aside)
+    if path.exists():
+        os.replace(path, aside)
+    if not usable and before.exists():
+        os.replace(before, Path(root, aside.name.replace(".damaged", ".old.damaged")))
     if usable:
         shutil.copyfile(before, path)
     return "earlier" if usable else "fresh"
 
 
 def _parse(path):
-    record = {}
+    record, pictures = {}, {}
     text = path.read_text(encoding="utf-8", errors="surrogateescape")
     body, mark, seal = text.rpartition(END)
     if not mark or seal.strip() != _seal(body):
         raise DamagedRecord(f"the record {path} is damaged or was edited by hand")
     for number, line in enumerate(body.split("\n"), 1):
+        if line.startswith(PICTURE):
+            _, picture, name = line.split("\t", 2)
+            pictures[_unescape(name)] = picture
         if not line or line.startswith("#"):
             continue
         try:
@@ -160,6 +212,8 @@ def _parse(path):
             record[name] = Entry(sha, int(size), int(mtime))
         except ValueError:
             raise DamagedRecord(f"line {number} of {path} is damaged") from None
+    for name in pictures.keys() & record.keys():
+        record[name] = replace(record[name], picture=pictures[name])
     return record
 
 
@@ -170,6 +224,12 @@ def save(root, record):
     body = HEADER + "".join(
         f"{e.sha256}\t{e.size}\t{e.mtime_ns}\t{_escape(name)}\n"
         for name, e in sorted(record.items())
+    )
+    # Versions before 0.4 skip these lines, as they do every line that starts with "#".
+    body += "".join(
+        f"{PICTURE}{e.picture}\t{_escape(name)}\n"
+        for name, e in sorted(record.items())
+        if e.picture
     )
     text = f"{body}{END}{_seal(body)}\n"
     # Writing the same record again would replace .old, the one way back.
@@ -190,9 +250,13 @@ def check(root, write=True, progress=None):
     A file is damaged when its bytes changed but its size and date did not, when
     it became empty, or when it changed (or is new) and fails its own format's
     check. A photo, video or sound file that changed in any other way is reported
-    as changed. In all these cases, and when a file is missing, the record keeps
-    the good fingerprint, so the file can be repaired and is reported again until
-    it is repaired or accepted.
+    as changed, unless only its tags are different. In all these cases, and when a
+    file is missing, the record keeps the good fingerprint, so the file can be
+    repaired and is reported again until it is repaired or accepted. The same goes
+    for a document that lost more than half of its length.
+
+    If this is stopped by an exception from `progress`, new files that were looked at
+    are recorded, so that a first look at many files need not start over.
     """
     root = Path(root)
     old = load(root)
@@ -205,33 +269,54 @@ def check(root, write=True, progress=None):
     for name in walk(root, walk_error):
         seen.add(name)
         if progress:
-            progress(len(seen))
+            try:
+                progress(len(seen))
+            except BaseException:
+                if write and report.new:
+                    with contextlib.suppress(OSError):
+                        save(root, {**old, **{n: record[n] for n in report.new}})
+                raise
         before = old.get(name)
         path = root / name
         try:
             stat = path.stat()
+            if online_only(stat):
+                report.online.append(name)
+                continue
             now = Entry(digest(path), stat.st_size, stat.st_mtime_ns)
         except OSError as error:
             report.unreadable[name] = error.strerror
             continue
         if before and before.sha256 == now.sha256:
             report.unchanged += 1
-            record[name] = now
+            record[name] = replace(now, picture=before.picture or _picture_of(path))
         elif before and (before.size, before.mtime_ns) == (now.size, now.mtime_ns):
             report.damaged[name] = "its contents changed, but its size and date did not"
         elif before and before.size and not now.size:
             report.damaged[name] = "is now empty"
         elif reason := problem(path):
             report.damaged[name] = reason
-        elif before and path.suffix.lower() in KEEPSAKES:
-            report.changed.append(name)
         else:
-            (report.edited if before else report.new).append(name)
+            now = replace(now, picture=_picture_of(path))
+            if before and before.picture and before.picture == now.picture:
+                report.tagged.append(name)
+            elif before and path.suffix.lower() in KEEPSAKES:
+                report.changed.append(name)
+                continue
+            elif before and before.size >= 1000 and now.size * 2 < before.size:
+                report.changed.append(name)
+                report.shorter.append(name)
+                continue
+            else:
+                (report.edited if before else report.new).append(name)
             record[name] = now
 
     # A folder that could not be opened hides files; they are not "missing".
     hidden = tuple(f"{u}/" for u in report.unreadable)
     gone = [n for n in old if n not in seen and not n.startswith(hidden)]
+    for name in [n for n in gone if _remade(n)]:  # recorded by a version that did not know
+        gone.remove(name)
+        del record[name]
     arrived = {}
     for name in report.new:
         arrived.setdefault(record[name].sha256, []).append(name)
@@ -245,12 +330,20 @@ def check(root, write=True, progress=None):
         else:
             report.missing.append(name)
 
+    report.record = record
     if write:
         try:
             save(root, record)
         except OSError as error:  # a locked card or a DVD: still say what was found
             report.unsaved = error.strerror or str(error)
     return report
+
+
+def _picture_of(path):
+    try:
+        return picture_print(path) or ""
+    except OSError:
+        return ""
 
 
 def accept(root, names):
@@ -282,7 +375,7 @@ def accept(root, names):
         path = root / name
         if path.is_file() and not path.is_symlink():
             stat = path.stat()
-            record[name] = Entry(digest(path), stat.st_size, stat.st_mtime_ns)
+            record[name] = Entry(digest(path), stat.st_size, stat.st_mtime_ns, _picture_of(path))
         elif record.pop(name, None) is None:
             unknown.append(name)
     save(root, record)
@@ -330,21 +423,27 @@ def _refuse_self(root, copy):
         )
 
 
-def verify(root, copy):
+def verify(root, copy, progress=None):
     """Compare a copy with the record of `root`, writing nothing.
 
-    Returns (matching count, different, missing, not yet in the record).
+    Returns (matching count, different, missing, not compared). The last are files that
+    are new or were edited since the last check, so that the record does not know them.
     """
     root, copy = Path(root), Path(copy)
     _refuse_self(root, copy)
     record = load(root)
     if not record:
         raise NoRecord(f"{root} has no record yet")
-    matching, different, missing = 0, [], []
+    matching, different, missing, edited = 0, [], [], []
     # An accented name can be stored two ways, and copying between systems (a Mac
     # and a USB disk, say) can switch from one to the other.
     spellings = None
-    for name, entry in sorted(record.items()):
+    for number, (name, entry) in enumerate(sorted(record.items()), 1):
+        if progress:
+            progress(number)
+        if _edited_since(root / name, entry):
+            edited.append(name)
+            continue
         path = copy / name
         if not path.is_file() and not name.isascii():
             if spellings is None:
@@ -359,7 +458,17 @@ def verify(root, copy):
         else:
             missing.append(name)
     unrecorded = [n for n in walk(root, lambda error: None) if n not in record]
-    return matching, different, missing, unrecorded
+    return matching, different, missing, sorted(edited + unrecorded)
+
+
+def _edited_since(path, entry):
+    try:
+        stat = path.stat()
+        if (stat.st_size, stat.st_mtime_ns) == (entry.size, entry.mtime_ns) or online_only(stat):
+            return False
+        return digest(path) != entry.sha256
+    except OSError:  # gone or unreadable: then the copy is all there is, and it is compared
+        return False
 
 
 def protect(root, percent=10, progress=None, upkeep=True):
@@ -387,6 +496,8 @@ def protect(root, percent=10, progress=None, upkeep=True):
             had += 1
             continue
         try:
+            if online_only((root / name).stat()):
+                continue
             if recovery.make(root / name, target, entry.sha256, entry.size, percent):
                 made += 1
             else:
@@ -461,22 +572,41 @@ def _put_back(root, name, source, want):
         shutil.copyfile(source, temp)
         if digest(temp) != want.sha256:
             return False
+        keep_private(target if target.is_file() else source, temp)
         if os.path.lexists(target):
             _move_aside(root, name)
         os.replace(temp, target)
     finally:
         temp.unlink(missing_ok=True)
-    os.utime(target, ns=(want.mtime_ns, want.mtime_ns))
+    set_date(target, want.mtime_ns)
     return True
 
 
-def repair(root, copies=(), include_changed=False, never_good=None):
+def keep_private(before, path):
+    """A file that only its owner may open must stay that way."""
+    if os.name == "posix":
+        with contextlib.suppress(OSError):
+            os.chmod(path, before.stat().st_mode & 0o777 | 0o200)
+
+
+def set_date(path, mtime_ns):
+    """The date is good to have, but some disks cannot hold every date (before 1980, say)."""
+    with contextlib.suppress(OSError, OverflowError, ValueError):
+        os.utime(path, ns=(mtime_ns, mtime_ns))
+
+
+def repair(
+    root, copies=(), include_changed=False, never_good=None, only=None, progress=None
+):
     """Restore damaged and missing files, only ever to exactly the recorded bytes.
 
-    An exact copy in any of `copies` is used first. Failing that, the file is put
+    An exact copy in any of `copies`, or elsewhere in the folder itself, is used first.
+    Failing that, the file is put
     together from repair data (see `protect`) and the good parts of what is left,
     or by majority between three damaged versions. Damaged files are moved aside,
     never deleted.
+
+    `only` limits this to the named files, and then a changed file counts too.
 
     Returns (restored, not_restored). Files that were already broken when first
     seen have no good version to return to; they are added to `never_good`.
@@ -492,19 +622,31 @@ def repair(root, copies=(), include_changed=False, never_good=None):
     record = load(root)
     if not record:
         raise NoRecord(f"{root} has no record yet")
-    if not copies and protection(root) is None:
-        raise RecordError(
-            "there is nothing to repair from. Choose a backup. (Repair data can be "
-            "made with 'protect', but only while files are still healthy)"
-        )
-    report = check(root, write=False)
+    report = check(root, write=False, progress=progress)
     by_hash = {}
     restored, failed = [], []
 
     # A file the disk can no longer read is the most important one to bring back.
     wanted = [*report.damaged, *report.missing, *(n for n in report.unreadable if n in record)]
-    if include_changed:
+    if include_changed or only is not None:
         wanted += report.changed
+    if only is not None:
+        chosen = set(only)
+        wanted = [name for name in wanted if name in chosen]
+    twins = {}  # the same file may be in the folder twice
+    for name, entry in report.record.items():
+        twins.setdefault(entry.sha256, []).append(name)
+    unknown = {}  # not known by that name: perhaps moved first, and damaged then
+    for name in [*report.damaged, *report.new]:
+        if name not in record:
+            unknown.setdefault((root / name).stat().st_size, []).append(root / name)
+    lost = [name for name in wanted if name in record]
+    helps = copies or protection(root) is not None
+    if lost and not helps and not any(len(twins[record[n].sha256]) > 1 for n in lost):
+        raise RecordError(
+            "there is nothing to repair from. Choose a backup. (Repair data can be "
+            "made with 'protect', but only while files are still healthy)"
+        )
     for name in wanted:
         want = record.get(name)
         if want is None:
@@ -512,9 +654,18 @@ def repair(root, copies=(), include_changed=False, never_good=None):
                 never_good.append(name)
             continue
         try:
-            source = _find_copy(copies, name, want, by_hash)
+            others = [root / n for n in twins.get(want.sha256, ()) if n != name]
+            source = next((p for p in others if _holds(p, want.sha256)), None)
             if source is None:
-                source = _reconstruct(root, copies, name, want)
+                source = _find_copy(copies, name, want, by_hash)
+            if source is None:
+                # A copy that was moved and damaged may have been recorded under its new name.
+                namesakes = [
+                    root / n for n, e in report.record.items() if e.size == want.size
+                    and n != name and n.rpartition("/")[2] == name.rpartition("/")[2]
+                ]
+                source = _reconstruct(
+                    root, copies, name, want, [*unknown.get(want.size, ()), *namesakes])
             done = source is not None and _put_back(root, name, source, want)
         except OSError:  # one file that cannot be written must not stop the rest
             done = False
@@ -531,7 +682,8 @@ def _find_copy(copies, name, want, by_hash):
             return copy / name
     if not by_hash:  # it may have another name there: list the copies once
         by_hash[None] = []
-        for copy in copies:
+        # The earlier versions that a backup keeps count too.
+        for copy in [*copies, *(c / OLD for c in copies if (c / OLD).is_dir())]:
             for other in walk(copy, lambda error: None):
                 try:
                     size = (copy / other).stat().st_size
@@ -541,9 +693,9 @@ def _find_copy(copies, name, want, by_hash):
     return next((p for p in by_hash.get(want.size, []) if _holds(p, want.sha256)), None)
 
 
-def _reconstruct(root, copies, name, want):
+def _reconstruct(root, copies, name, want, others=()):
     """Build the recorded bytes out of damaged pieces. Returns a path, or None."""
-    sources = [p for p in [root / name, *(c / name for c in copies)] if p.is_file()]
+    sources = [p for p in [root / name, *(c / name for c in copies), *others] if p.is_file()]
     data = recovery.where(root, want.sha256)
     # The copies may carry repair data too, in case ours is what broke.
     datas = [p for p in [data, *(recovery.where(c, want.sha256) for c in copies)] if p.is_file()]
