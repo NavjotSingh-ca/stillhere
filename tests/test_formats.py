@@ -87,11 +87,12 @@ def test_a_raw_photo(tmp_path, order):
     assert say(tmp_path, "a.nef", whole[:100_352] + bytes(len(whole) - 100_352)) == \
         "the last part is empty"
     assert say(tmp_path, "a.nef", bytes(5000) + whole[5000:]) == "the first part is empty"
-    assert say(tmp_path, "a.nef", b"some other camera" * 9000) is None
+    assert say(tmp_path, "a.raf", b"FUJIFILMCCD-RAW " * 9000) is None  # another kind of raw
+    assert say(tmp_path, "a.nef", b"no camera at all" * 9000) == "does not start like a raw photo"
 
 
 def test_songs_and_silence(tmp_path):
-    song = random.Random(1).randbytes(300_000)
+    song = (b"\xff\xfb\x90\x64" + random.Random(1).randbytes(413)) * 720
     assert say(tmp_path, "a.mp3", song) is None
     assert say(tmp_path, "a.mp3", song + bytes(100)) is None
     assert say(tmp_path, "a.mp3", song[:102_400] + bytes(200_000)) == "the last part is empty"

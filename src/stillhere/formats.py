@@ -6,7 +6,6 @@ experiments/measure.py for how much each one misses.
 """
 
 import contextlib
-import gzip
 import hashlib
 import os
 import struct
@@ -15,17 +14,19 @@ import zipfile
 import zlib
 from pathlib import Path
 
+from . import media
+
 ZIP_TYPES = {".zip", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub"}
 PIL_TYPES = {".jpg", ".jpeg", ".gif", ".tif", ".tiff", ".webp", ".bmp"}
 BOX_TYPES = {".mp4", ".mov", ".m4v", ".m4a", ".3gp", ".heic", ".heif", ".avif", ".cr3"}
 RIFF_TYPES = {".wav", ".avi"}
-RAW_TYPES = {".cr2", ".nef", ".arw", ".dng", ".orf", ".rw2"}
+RAW_TYPES = {".cr2", ".nef", ".arw", ".dng", ".orf", ".rw2", ".raf"}
 CHUNK = 1 << 20
 SECTOR = 512  # the smallest piece that a disk or a memory card loses
 
 # Photos, video and sound: files that people keep and seldom change in place.
 KEEPSAKES = (PIL_TYPES | BOX_TYPES | RIFF_TYPES) | {
-    ".png", ".mts", ".mp3", ".flac", ".aac", ".ogg", ".mkv",
+    ".png", ".mts", ".mp3", ".flac", ".aac", ".ogg", ".opus", ".mkv", ".webm",
     ".dng", ".cr2", ".nef", ".arw", ".orf", ".rw2", ".raf",
 }
 
@@ -57,6 +58,9 @@ def _png(path):
 
 
 def _zip(path):
+    with open(path, "rb") as f:
+        if f.read(8) == LOCKED and path.suffix.lower() not in {".zip", ".epub"}:
+            return None  # an Office file with a password is another kind of file altogether
     with zipfile.ZipFile(path) as z:
         for info in z.infolist():
             if info.flag_bits & 1:  # password protected: cannot look inside
@@ -71,9 +75,20 @@ def _zip(path):
 
 
 def _gzip(path):
-    with gzip.open(path) as f:
-        while f.read(CHUNK):
-            pass
+    """Every part must be whole. Something else may follow; programs pass over that."""
+    size = path.stat().st_size
+    with open(path, "rb") as f:
+        data, first = f.read(CHUNK), True
+        while first or data.startswith(b"\x1f\x8b"):
+            unpack = zlib.decompressobj(wbits=31)  # checks the checksum too
+            while not unpack.eof:
+                if not data:
+                    return "ends too early" if size > 2 else "is empty"
+                unpack.decompress(data, CHUNK)
+                while unpack.unconsumed_tail and not unpack.eof:
+                    unpack.decompress(unpack.unconsumed_tail, CHUNK)
+                data = unpack.unused_data if unpack.eof else f.read(CHUNK)
+            data, first = data if len(data) > 1 else data + f.read(CHUNK), False
     return None
 
 
@@ -81,9 +96,16 @@ def _pdf(path):
     with open(path, "rb") as f:
         if b"%PDF-" not in f.read(1024):
             return "does not start like a PDF"
-        f.seek(0, 2)
-        f.seek(max(0, f.tell() - 2048))
-        if b"%%EOF" not in f.read():
+        at = f.seek(0, 2)
+        end = b""
+        # Some programs fill up the end with zeros, which do not count.
+        while at and len(end.rstrip(b"\0")) < 2048:
+            at = max(0, at - CHUNK)
+            f.seek(at)
+            end = f.read(CHUNK) + end
+            if len(end) > 8 * CHUNK:
+                break
+        if b"%%EOF" not in end.rstrip(b"\0")[-2048:]:
             return "ends too early"
     return None
 
@@ -219,8 +241,10 @@ def _raw(path):
         order = {b"II": "<", b"MM": ">"}.get(head[:2])
         if not head.strip(b"\0"):
             return "the first part is empty"
-        if not order or struct.unpack(order + "H", head[2:4])[0] == 43:
-            return None  # another kind of raw photo, or one of over 4 GB
+        if not order:
+            return None if head.startswith(OTHER_RAW) else "does not start like a raw photo"
+        if struct.unpack(order + "H", head[2:4])[0] == 43:
+            return None  # one of over 4 GB
         lists, seen = [struct.unpack(order + "I", head[4:])[0]], set()
         while lists and len(seen) < 50:
             at = lists.pop()
@@ -265,6 +289,8 @@ def _raw(path):
     return None
 
 
+LOCKED = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+OTHER_RAW = (b"FUJIFILM", b"FOVb", b"\0MRM", b"IIII")
 SUBLISTS, NOWHERE = 0x014A, 0xFFFFFFFF
 PIECES = ((0x0111, 0x0117), (0x0144, 0x0145), (0x0201, 0x0202))  # strips, tiles, preview
 PLACES = {SUBLISTS, *(tag for pair in PIECES for tag in pair)}
@@ -272,7 +298,8 @@ PLACES = {SUBLISTS, *(tag for pair in PIECES for tag in pair)}
 
 def _boxes(path):
     """MP4, MOV and HEIC files are a chain of parts that each state their length."""
-    kinds, pictures = set(), path.suffix.lower() in {".heic", ".heif"}
+    with open(path, "rb") as f:
+        kinds, pictures = set(), f.read(12)[8:] in {b"heic", b"heix", b"mif1", b"msf1", b"hevc"}
     index = {b"meta"} if pictures else {b"moov", b"moof", b"meta"}
     size = path.stat().st_size
     at = 0
@@ -318,6 +345,8 @@ def _riff(path):
     if len(head) < 8 or head[:4] not in (b"RIFF", b"RF64"):
         return "does not start like a file of this type"
     stated = struct.unpack("<I", head[4:])[0]
+    if stated > 0xFFFFFF00:  # noted before the recording was over, and never put right
+        return None
     # Files over 4 GB cannot state their length here, so only smaller ones are checked.
     if head[:4] == b"RIFF" and path.stat().st_size < 2**32 and stated + 8 > path.stat().st_size:
         return "ends too early"
@@ -379,11 +408,42 @@ def _nothing(path):
     return None
 
 
+OTHERS = {
+    ".7z": media.seven_zip, ".rar": media.rar, ".ogg": media.ogg, ".oga": media.ogg,
+    ".opus": media.ogg, ".flac": media.flac, ".mkv": media.mkv, ".webm": media.mkv,
+    ".mp3": media.mp3, ".psd": media.photoshop, ".psb": media.photoshop,
+}
+
+
+def _really(path, ext):
+    """What kind of picture or film this is, whatever its name says.
+
+    Phones, chat programs and websites often save a photo under the wrong ending.
+    """
+    if ext not in PIL_TYPES | BOX_TYPES | RAW_TYPES | {".png"}:
+        return ext
+    with open(path, "rb") as f:
+        head = f.read(12)
+    if head[4:8] == b"ftyp":
+        return ext if ext in BOX_TYPES else ".heic"
+    if head[:4] == b"RIFF" and head[8:] == b"WEBP":
+        return ".webp"
+    for start, kind in ((b"\xff\xd8\xff", ".jpg"), (b"\x89PNG", ".png"), (b"GIF8", ".gif")):
+        if head.startswith(start):
+            return ".jpg" if kind == ".jpg" and ext == ".jpeg" else kind
+    return ext
+
+
 def problem(path):
     """Return why the file at `path` is broken, or None if nothing was found."""
     path = Path(path)
-    ext = path.suffix.lower()
-    if ext == ".png":
+    try:
+        ext = _really(path, path.suffix.lower())
+    except OSError:
+        return "cannot be read all the way through"
+    if ext in OTHERS:
+        check = OTHERS[ext]
+    elif ext == ".png":
         check = _png
     elif ext in ZIP_TYPES:
         check = _zip

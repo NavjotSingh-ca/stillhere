@@ -129,16 +129,27 @@ WORDS = {
 }
 
 
-def working(action, looked=0, known=0):
+def left(seconds):
+    if seconds < 50:
+        return "Less than a minute left."
+    if seconds < 100 * 60:
+        return f"About {many(round(seconds / 60), 'minute')} left."
+    return f"About {many(round(seconds / 3600), 'hour')} left."
+
+
+def working(action, looked=0, known=0, seconds=0):
+    """`seconds` is how long it took to look at so many files."""
     text = "You can keep using your computer."
     if looked:
         of = f" of about {number(known)}" if known >= looked else ""
         text = f"{number(looked)}{of} files looked at. {text}"
+        if of and seconds > 8:
+            text = f"{left(seconds / looked * (known - looked))} {text}"
     return Story(BUSY, WORDS.get(action, "Working") + "\u2026", text, ("Stop", "stop"))
 
 
 def stopped():
-    return Story(CALM, "Stopped", "Nothing was lost. You can start again whenever you like.",
+    return Story(CALM, "Stopped", "Nothing was lost. You can go on whenever you like.",
                  ("Check again", "check"))
 
 
@@ -154,7 +165,9 @@ def rows_of(report, record):
         Row(name, "unreadable", f"it cannot be read ({why})", ("repair",) if name in record else ())
         for name, why in report.unreadable.items()
     ]
-    rows += [Row(name, "changed", "it is not the same as last time", ("old", "keep"))
+    short = set(report.shorter)
+    rows += [Row(name, "changed", "it is less than half as long as last time" if name in short
+                 else "it is not the same as last time", ("old", "keep"))
              for name in report.changed]
     return rows
 
@@ -168,6 +181,8 @@ def checked(report, record, first=False, backup=False, protected=False):
             and "repair" in row.can]
     broken = [row.name for row in rows if row.kind in ("broken", "unreadable")
               and "repair" not in row.can]
+    if strange := _all_at_once(report, rows, _looked_at(report)):
+        return strange
     if lost:
         kinds = {row.kind for row in rows if row.name in set(lost)}
         what = "missing" if kinds == {"missing"} else (
@@ -186,7 +201,9 @@ def checked(report, record, first=False, backup=False, protected=False):
         count = len(report.changed)
         return Story(
             WARN, f"{called(report.changed)} {'has' if count == 1 else 'have'} changed",
-            "Photos and videos hardly ever change by themselves. Click on one to look at it. "
+            ("This is much shorter than it was. " if report.shorter == report.changed else
+             "Photos and videos hardly ever change by themselves. ")
+            + "Click on one to look at it. "
             "If you edited it, say so. If not, bring the old one back.",
             ("Check again", "check"), (), rows,
         )
@@ -197,6 +214,25 @@ def checked(report, record, first=False, backup=False, protected=False):
         "If you have an older backup, look for a better one there.",
         ("Check again", "check"), (), rows,
     )
+
+
+def _all_at_once(report, rows, fine):
+    """When most of a folder is suddenly different, the cause is not a failing disk."""
+    gone, other = len(report.missing), len(report.changed) + len(report.damaged)
+    if gone >= 20 and gone > fine:
+        return Story(
+            BAD, f"{number(gone)} files are gone from here",
+            "That is most of this folder. Is the right disk connected, and is this the right "
+            "folder? If you did not move them yourself, your backup can bring them back.",
+            ("Check again", "check"), ("Bring them back", "repair"), rows)
+    if other >= 20 and other > fine:
+        return Story(
+            BAD, f"{number(other)} files are different, all at once",
+            "That is most of this folder, and hardly ever happens by itself. A program may have "
+            "changed them all, and harmful programs do that too. If this was not you, disconnect "
+            "your backup before you do anything else.",
+            ("Check again", "check"), ("Bring them back", "repair"), rows)
+    return None
 
 
 def _looked_at(report):
@@ -367,7 +403,8 @@ def repaired(restored, failed, rows, backup=False):
 def compared(matching, different, missing, unrecorded):
     rows = [Row(name, "differs", "the file in the backup is not the same") for name in different]
     rows += [Row(name, "lacks", "it is not in the backup") for name in missing]
-    rows += [Row(name, "new", "it is new since the last check") for name in unrecorded]
+    rows += [Row(name, "new", "it is new, or was edited since the last check")
+             for name in unrecorded]
     if different or missing:
         count = len(different) + len(missing)
         return Story(
@@ -377,8 +414,9 @@ def compared(matching, different, missing, unrecorded):
             ("Fix my backup", "heal"), ("Compare again", "verify"), rows)
     if unrecorded:
         return Story(
-            WARN, f"{many(len(unrecorded), 'new file')} not compared yet",
-            f"The other {number(matching)} are all in your backup.",
+            WARN, f"{many(len(unrecorded), 'file')} not in your backup yet",
+            f"New or edited since the last check. The other {number(matching)} are all in your "
+            "backup.",
             ("Back up now", "save"), ("Check my files", "check"), rows)
     return Story(GOOD, "Your backup is complete",
                  f"All {number(matching)} files are in it, exactly as they are here."
@@ -413,9 +451,9 @@ def accepted(rows, names):
 
 def record_damaged():
     return Story(
-        WARN, "My own list of your files is damaged",
-        "Your files have not been touched. The damaged list can be put aside, and the one from "
-        "before used instead.", ("Use the earlier list", "record"))
+        WARN, "My own list of your files is damaged or gone",
+        "Your files have not been touched. The list from before can be used instead.",
+        ("Use the earlier list", "record"))
 
 
 def away(folder):

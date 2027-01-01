@@ -80,12 +80,12 @@ def test_a_copy_cut_short_is_healed_without_a_thorough_look(root, copy):
 
 def test_an_edited_file_is_updated_and_the_old_one_kept(root, copy):
     old = (root / "a.txt").read_bytes()
-    for text in ("new", "newer"):
+    for text in ("new " * 400, "newer " * 400):
         (root / "a.txt").write_text(text)
         assert backup(root, copy).updated == ["a.txt"]
-    assert (copy / "a.txt").read_text() == "newer"
+    assert (copy / "a.txt").read_text() == "newer " * 400
     kept = sorted(p.read_bytes() for p in (copy / OLD).rglob("a.txt"))
-    assert kept == sorted([old, b"new"])
+    assert kept == sorted([old, b"new " * 400])
     assert not check(copy).bad  # what is kept aside is not counted
 
 

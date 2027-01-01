@@ -153,6 +153,7 @@ def test_three_damaged_versions_vote_without_repair_data(tmp_path):
 
 def test_nothing_to_repair_from_is_said_plainly(tmp_path):
     root = make_folder(tmp_path, [10])
+    (root / "0.bin").unlink()
     with pytest.raises(RecordError, match="nothing to repair from"):
         repair(root)
 
@@ -271,7 +272,7 @@ def test_the_older_record_can_still_be_repaired_from(tmp_path):
     root = make_folder(tmp_path, [20_000])
     original = (root / "0.bin").read_bytes()
     protect(root)
-    (root / "0.bin").write_bytes(original[:100])  # looks like an edit: the date changed
+    (root / "0.bin").write_bytes(original[:15_000])  # looks like an edit: the date changed
     main(["check", str(root)])
     protect(root)  # tidying must not remove what the older record names
     shutil.copy(root / ".stillhere.tsv.old", root / ".stillhere.tsv")

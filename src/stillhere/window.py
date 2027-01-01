@@ -11,6 +11,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import unicodedata
 from importlib import resources
@@ -33,6 +34,7 @@ from .core import (
     repair,
     restore_record,
     verify,
+    walk,
 )
 from .pictures import small
 
@@ -457,6 +459,8 @@ class Window:
 
         def work():
             first = not Path(folder, RECORD).exists()
+            if first:  # how many there are is quickly found out, and says how long it takes
+                self.known = sum(1 for _ in walk(folder, lambda error: None))
             report = check(folder, progress=self.count)
             if not Path(folder).is_dir():  # pulled out in the middle: nothing is known
                 return story.away(folder)
@@ -691,6 +695,8 @@ class Window:
 
     def count(self, looked):
         """Called from the working thread, before each file."""
+        if looked < self.looked:  # the next round of the same work
+            self.since = time.monotonic()
         self.looked = looked
         if self.stopping:
             raise Stopped
@@ -709,6 +715,7 @@ class Window:
             self.again = again
             return self.tell(story.away(folder))
         self.job, self.again, self.stopping, self.looked = name, again, False, 0
+        self.since = time.monotonic()
         try:
             self.known = len(load(folder))
         except (RecordError, OSError):
@@ -762,9 +769,13 @@ class Window:
             if self.closing and self.job is None:
                 return
         if self.job and self.looked:
-            self.words.configure(text=story.working(self.job, self.looked, self.known).text)
+            took = time.monotonic() - self.since
+            said = story.working(self.job, self.looked, self.known, took)
+            self.words.configure(text=said.text)
             if self.known:
-                self.progress.configure(value=min(self.looked, self.known))
+                self.progress.stop()
+                self.progress.configure(mode="determinate", maximum=self.known,
+                                        value=min(self.looked, self.known))
         self.root.after(80, self._poll)
 
     def close(self):

@@ -29,6 +29,7 @@ from .core import (
     _refuse_self,
     check,
     digest,
+    keep_private,
     load,
     restore_record,
     save,
@@ -401,6 +402,7 @@ def _copy(root, copy, name, want, there, state):
             os.fsync(out.fileno())
         if seen.hexdigest() != want.sha256:
             raise OSError("it changed while it was being copied")
+        keep_private(root / name, temp)
         set_date(temp, want.mtime_ns)
         if _read_back(temp) != want.sha256:
             raise OSError("the copy did not turn out the same. Is that disk failing?")

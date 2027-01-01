@@ -170,7 +170,8 @@ def _look(folder, memory, now):
 
     last = last_check(folder, memory)
     # An empty folder where the disk should be is not a folder that lost everything.
-    here = Path(folder).is_dir() and (last is None or Path(folder, RECORD).exists())
+    here = Path(folder).is_dir() and (
+        last is None or any(Path(folder, RECORD + end).exists() for end in ("", ".old")))
     if not here:
         if last and now - last > MONTH and _remind(folder, memory, now):
             return "away", None

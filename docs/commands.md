@@ -40,11 +40,11 @@ Restored (1):
 | It says | Meaning |
 | --- | --- |
 | DAMAGED | Bytes changed but size and date did not, the file became empty, or it fails its own format's check |
-| CHANGED | A photo, video or sound file is different. These are rarely edited in place, so look at it |
+| CHANGED | A photo, video or sound file is different, or a document lost more than half of its length. That is rarely meant, so look at it |
 | MISSING | A recorded file is gone (moved and renamed files are recognised) |
 | New tags or notes | Something was written into a JPEG, but the picture is the same. It is recorded as it is now |
 | Only in the cloud | OneDrive, iCloud or a similar service has it. It is not downloaded and not checked |
-| Changed on purpose | Another kind of file was edited normally. It is recorded as it is now |
+| Edited | Another kind of file was edited normally. It is recorded as it is now |
 
 `repair` leaves CHANGED files alone unless you add `--changed`. `accept` also takes
 a folder name. `accept --all` does not accept a damaged file that could still be

@@ -64,10 +64,11 @@ def run_check(args):
         print("\r\033[K", end="", file=sys.stderr)
     limit = sys.maxsize if args.all else 20
     show("DAMAGED", [f"{n}: {why}" for n, why in report.damaged.items()], limit)
-    show("CHANGED photos, video or sound (open them: did you mean to?)", report.changed, limit)
+    show("CHANGED photos, video or sound, or much shorter documents (did you mean to?)",
+         report.changed, limit)
     show("MISSING", report.missing, limit)
     show("COULD NOT READ", [f"{n}: {why}" for n, why in report.unreadable.items()], limit)
-    show("Changed on purpose (date or size changed too)", report.edited, limit)
+    show("Edited (date or size changed too)", report.edited, limit)
     show("New tags or notes, same picture", report.tagged, limit)
     show("Only in the cloud, not looked at", report.online, limit)
     show("Moved or renamed", [f"{a} -> {b}" for a, b in report.moved], limit)
@@ -85,8 +86,13 @@ def run_check(args):
         if made:
             print(f"Made repair data for {made} files that were new, changed or had spoiled data.")
     if report.bad:
+        if len(report.missing) >= 20 and len(report.missing) > report.unchanged:
+            print("Most of the files are gone. Is this the right disk and the right folder?")
         print(HOW_TO_FIX)
         return 1
+    if not report.record and not report.online:
+        print("This folder is empty. If it is on a USB or network disk, is that connected?")
+        return 2
     print("Nothing damaged or missing was found.")
     return 2 if report.unsaved else 0
 
@@ -105,8 +111,14 @@ def run_protect(args):
 
 
 def run_export(args):
+    out = getattr(sys.stdout, "buffer", None)
     for line in checksums(args.folder):
-        print(line)
+        if out:  # byte for byte: a file name need not be valid text
+            out.write(f"{line}\n".encode("utf-8", "surrogateescape"))
+        else:
+            print(line)
+    if out:
+        out.flush()
     return 0
 
 

@@ -4,7 +4,7 @@
 name: download
 on:
   push:
-    branches: [main]
+    branches: [main, better]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -60,6 +60,12 @@ jobs:
       - name: Pack and try (macOS)
         if: runner.os == 'macOS'
         run: |
+          version=$(python -c "import stillhere; print(stillhere.__version__)")
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            plutil -replace $key -string "$version" dist/stillhere.app/Contents/Info.plist
+          done
+          codesign --force --deep --sign - dist/stillhere.app  # that changed it
+          codesign --verify --deep dist/stillhere.app
           mkdir image
           cp -R dist/stillhere.app image/
           cp LICENSE packaging/HOW-TO-OPEN.txt image/
@@ -97,7 +103,7 @@ jobs:
   # Lets anyone confirm that a download was built here, from this source:
   #   gh attestation verify stillhere-linux.tar.gz --repo NavjotSingh-ca/stillhere
   publish:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref_name != 'better'
     needs: build
     runs-on: ubuntu-latest
     permissions:
